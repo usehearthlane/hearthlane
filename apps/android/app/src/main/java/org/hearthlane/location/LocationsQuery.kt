@@ -1,27 +1,100 @@
 package org.hearthlane.location
 
-import org.hearthlane.core.relay.LocationStatus
-import org.hearthlane.core.relay.LocationStatusRules
+import org.hearthlane.core.relay.DeviceLocation
+import org.hearthlane.core.relay.LocationFreshnessRules
+import org.hearthlane.core.relay.PositionFreshness
+import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.core.relay.RelayClient
 import kotlinx.coroutines.CancellationException
 
-/** Presentation model for one family member / device on the Locations map. */
-data class DeviceMarker(
+/**
+ * A device's usable position, or the explicit absence of one.
+ *
+ * The sealed model keeps "no usable position" (NO_POSITION) strictly distinct
+ * from a known position whose freshness is [PositionFreshness.UNKNOWN].
+ */
+sealed interface PositionState {
+
+    /** No usable position is known for the device (never published or unusable timestamp). */
+    data object None : PositionState
+
+    /** A known position payload, with the raw measurement time for local re-aging. */
+    data class Known(
+        val latitude: Double,
+        val longitude: Double,
+        val accuracyMeters: Float,
+        val recordedAtEpochMs: Long,
+        val freshness: PositionFreshness,
+    ) : PositionState
+}
+
+/**
+ * One device on the Locations screen. Position and presence are independent
+ * dimensions: [position] is classified from `recordedAt` only, [presence] from
+ * `publishedAt` only.
+ *
+ * The raw [publishedAtEpochMs] is kept so the UI can re-classify presence (and
+ * position, via [PositionState.Known.recordedAtEpochMs]) locally as time passes
+ * without another relay request.
+ */
+data class DeviceLocationState(
     val deviceId: String,
     /** Nickname when configured, otherwise the device's own identifier. */
+    val label: String,
+    val position: PositionState,
+    val publishedAtEpochMs: Long?,
+    val presence: PresenceFreshness,
+)
+
+/** A device that should be plotted on the map (a current, plottable position). */
+data class DeviceMarker(
+    val deviceId: String,
     val label: String,
     val latitude: Double,
     val longitude: Double,
     val accuracyMeters: Float,
-    /** Freshness derived from the relay's last publication timestamp. */
-    val status: LocationStatus,
-    val recordedAtEpochMs: Long,
-    val publishedAtEpochMs: Long?,
+    val freshness: PositionFreshness,
 )
+
+/**
+ * Re-classifies [this] against [nowEpochMs], aging both dimensions locally.
+ * Pure: no network, no location acquisition, no publish. This is the single
+ * source of truth for freshness used by the UI and by the aging ticker.
+ */
+fun DeviceLocationState.resolvedAt(nowEpochMs: Long): DeviceLocationState {
+    val position = when (val current = position) {
+        PositionState.None -> PositionState.None
+        is PositionState.Known -> current.copy(
+            freshness = LocationFreshnessRules.positionFreshness(current.recordedAtEpochMs, nowEpochMs),
+        )
+    }
+    return copy(
+        position = position,
+        presence = LocationFreshnessRules.presenceFreshness(publishedAtEpochMs, nowEpochMs),
+    )
+}
+
+/**
+ * The marker to plot, or null when the device has no position to show on the
+ * map: NO_POSITION and [PositionFreshness.UNKNOWN] never produce a normal
+ * marker (an UNKNOWN last position is preserved only in the details).
+ */
+fun DeviceLocationState.toMarker(): DeviceMarker? {
+    val known = position as? PositionState.Known ?: return null
+    if (known.freshness == PositionFreshness.UNKNOWN) return null
+    return DeviceMarker(
+        deviceId = deviceId,
+        label = label,
+        latitude = known.latitude,
+        longitude = known.longitude,
+        accuracyMeters = known.accuracyMeters,
+        freshness = known.freshness,
+    )
+}
 
 /** Outcome of a single Locations query cycle. */
 enum class MapQueryStatus {
-    /** The relay answered; the marker list may still be empty (never shared). */
+    /** The relay answered; the device list may still be empty (never shared). */
     OK,
 
     /** The relay is not reachable on the current path. */
@@ -33,15 +106,16 @@ enum class MapQueryStatus {
 
 data class MapQueryResult(
     val status: MapQueryStatus,
-    val markers: List<DeviceMarker> = emptyList(),
+    val devices: List<DeviceLocationState> = emptyList(),
     val errorMessage: String? = null,
 )
 
 /**
- * Executes one Locations query against the relay: lists the known devices,
- * fetches each one's last location (last-known semantics) and derives the
- * freshness per the relay's contract rules. Devices that never published a
- * location are omitted rather than plotted.
+ * Executes one Locations query against the relay: lists the known devices and
+ * fetches each one's last location (last-known semantics). Position freshness
+ * is derived from `recordedAt` and presence from `publishedAt`, independently.
+ * A device the relay knows but that has no usable location is still returned as
+ * [PositionState.None] so the details can say "no location" honestly.
  */
 class LocationsQuery(
     private val client: suspend () -> RelayClient?,
@@ -60,7 +134,8 @@ class LocationsQuery(
                 errorMessage = e.message ?: "listing devices failed",
             )
         }
-        val markers = mutableListOf<DeviceMarker>()
+        val now = clockMs()
+        val states = mutableListOf<DeviceLocationState>()
         for (device in devices) {
             val location = try {
                 relay.getLocation(device.deviceId)
@@ -71,18 +146,46 @@ class LocationsQuery(
                     MapQueryStatus.ERROR,
                     errorMessage = e.message ?: "fetching location failed",
                 )
-            } ?: continue
-            markers += DeviceMarker(
-                deviceId = device.deviceId,
-                label = device.nickname ?: device.deviceId,
+            }
+            states += stateFor(device.deviceId, device.nickname, location, now)
+        }
+        return MapQueryResult(MapQueryStatus.OK, devices = states)
+    }
+
+    private fun stateFor(
+        deviceId: String,
+        nickname: String?,
+        location: DeviceLocation?,
+        nowEpochMs: Long,
+    ): DeviceLocationState {
+        val label = nickname ?: deviceId
+        if (location == null) {
+            return DeviceLocationState(
+                deviceId = deviceId,
+                label = label,
+                position = PositionState.None,
+                publishedAtEpochMs = null,
+                presence = PresenceFreshness.UNKNOWN,
+            )
+        }
+        val position = if (LocationFreshnessRules.hasUsableRecordedAt(location.recordedAtEpochMs)) {
+            val recordedAt = location.recordedAtEpochMs!!
+            PositionState.Known(
                 latitude = location.latitude,
                 longitude = location.longitude,
                 accuracyMeters = location.accuracy,
-                status = LocationStatusRules.statusFor(location.publishedAtEpochMs, clockMs()),
-                recordedAtEpochMs = location.recordedAtEpochMs,
-                publishedAtEpochMs = location.publishedAtEpochMs,
+                recordedAtEpochMs = recordedAt,
+                freshness = LocationFreshnessRules.positionFreshness(recordedAt, nowEpochMs),
             )
+        } else {
+            PositionState.None
         }
-        return MapQueryResult(MapQueryStatus.OK, markers = markers)
+        return DeviceLocationState(
+            deviceId = deviceId,
+            label = label,
+            position = position,
+            publishedAtEpochMs = location.publishedAtEpochMs,
+            presence = LocationFreshnessRules.presenceFreshness(location.publishedAtEpochMs, nowEpochMs),
+        )
     }
 }

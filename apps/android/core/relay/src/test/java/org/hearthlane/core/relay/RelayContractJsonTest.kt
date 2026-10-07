@@ -15,8 +15,8 @@ class RelayContractJsonTest {
         assertEquals(-23.5, location?.latitude ?: 0.0, 0.0001)
         assertEquals(-46.6, location?.longitude ?: 0.0, 0.0001)
         assertEquals(12.5f, location?.accuracy ?: 0f, 0.0001f)
-        assertEquals(1700000000000L, location?.recordedAtEpochMs)
-        assertEquals(1700000000500L, location?.publishedAtEpochMs)
+        assertEquals(1700000000000L, location?.recordedAtEpochMs ?: -1L)
+        assertEquals(1700000000500L, location?.publishedAtEpochMs ?: -1L)
     }
 
     @Test
@@ -25,6 +25,22 @@ class RelayContractJsonTest {
             """{"latitude":-23.5,"longitude":-46.6,"accuracy":12.5,"recordedAtEpochMs":1700000000000}""",
         )
         assertNull(location?.publishedAtEpochMs)
+    }
+
+    @Test
+    fun parseLocation_keepsMissingRecordedAtNullInsteadOfZero() {
+        val location = RelayContractJson.parseLocation(
+            """{"latitude":-23.5,"longitude":-46.6,"accuracy":12.5,"publishedAtEpochMs":1700000000500}""",
+        )
+        assertNull(location?.recordedAtEpochMs)
+    }
+
+    @Test
+    fun parseLocation_keepsZeroRecordedAtDistinguishable() {
+        val location = RelayContractJson.parseLocation(
+            """{"latitude":-23.5,"longitude":-46.6,"accuracy":12.5,"recordedAtEpochMs":0}""",
+        )
+        assertEquals(0L, location?.recordedAtEpochMs ?: -1L)
     }
 
     @Test
@@ -70,26 +86,5 @@ class RelayContractJsonTest {
     @Test
     fun nicknameBody_escapesQuotes() {
         assertEquals("""{"nickname":"Hall \"A\""}""", RelayContractJson.nicknameBody("Hall \"A\""))
-    }
-
-    @Test
-    fun statusRules_deriveFromPublishedAge() {
-        val now = 1700000000000L
-        assertEquals(
-            LocationStatus.AVAILABLE,
-            LocationStatusRules.statusFor(now - 1_000, now),
-        )
-        assertEquals(
-            LocationStatus.STALE,
-            LocationStatusRules.statusFor(now - 20 * 60_000L, now),
-        )
-        assertEquals(
-            LocationStatus.UNAVAILABLE,
-            LocationStatusRules.statusFor(now - 2 * 60 * 60_000L, now),
-        )
-        assertEquals(
-            LocationStatus.UNAVAILABLE,
-            LocationStatusRules.statusFor(null, now),
-        )
     }
 }

@@ -113,9 +113,11 @@
     <string name="locations_just_now">just now</string>
     <string name="locations_minutes_ago">%1$d min ago</string>
     <string name="locations_status_stale">stale</string>
-    <string name="locations_status_offline">offline</string>
-    <string name="locations_last_location_ago">Last location %1$s</string>
-    <string name="locations_location_unavailable">Location unavailable</string>
+    <string name="locations_last_position">Last position %1$s</string>
+    <string name="locations_last_known_location">Last known location %1$s</string>
+    <string name="locations_last_known_location_no_age">Last known location</string>
+    <string name="locations_device_seen">Seen %1$s</string>
+    <string name="locations_data_not_syncing">Data may be out of date</string>
     <string name="locations_precision_label">Precision</string>
     <string name="locations_coordinates_label">Location</string>
     <string name="locations_accuracy_unavailable">Unavailable</string>

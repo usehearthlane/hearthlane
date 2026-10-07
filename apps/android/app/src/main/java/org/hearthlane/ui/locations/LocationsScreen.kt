@@ -37,8 +37,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -54,15 +56,20 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import org.hearthlane.R
 import org.hearthlane.controller.RelayConnectionController
-import org.hearthlane.core.relay.LocationStatus
+import org.hearthlane.core.relay.PositionFreshness
+import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.core.relay.RelayConnection
-import org.hearthlane.location.DeviceMarker
+import org.hearthlane.location.DeviceLocationState
 import org.hearthlane.location.LocationForegroundService
 import org.hearthlane.location.LocationsQuery
 import org.hearthlane.location.LocationsUiController
 import org.hearthlane.location.MapActiveQueryController
+import org.hearthlane.location.PositionState
 import org.hearthlane.location.PublisherMode
 import org.hearthlane.location.MapQueryStatus
+import org.hearthlane.location.resolvedAt
+import org.hearthlane.location.toMarker
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -112,6 +119,11 @@ fun LocationsScreen(
     val focusRequest by selectionController.focusRequests.collectAsState()
     val connection by relayController.connection.collectAsState()
     val connecting by relayController.connecting.collectAsState()
+
+    // Live aging: re-classify freshness locally while the screen is open, so a
+    // position naturally crosses AVAILABLE -> STALE -> UNKNOWN (and presence
+    // RECENT -> OLD) without any relay request, location acquisition or publish.
+    val nowMs by rememberNowMs(AGING_TICK_MS)
 
     // Back while the details panel is open closes only the panel (the selection
     // stays); Back with the panel closed navigates normally.
@@ -172,7 +184,11 @@ fun LocationsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
-        val markers = result.markers
+        val devices = result.devices
+        // Re-classify against the ticking clock. The raw timestamps live in the
+        // query result, so this is pure and never touches the relay.
+        val agedDevices = remember(devices, nowMs) { devices.map { it.resolvedAt(nowMs) } }
+        val mapMarkers = agedDevices.mapNotNull { it.toMarker() }
         val relayUnreachable =
             connection is RelayConnection.Failed || result.status == MapQueryStatus.RELAY_UNREACHABLE
         val queryFailed = result.status == MapQueryStatus.ERROR
@@ -180,8 +196,8 @@ fun LocationsScreen(
             result.status == null && (connecting || !connected) && !relayUnreachable
 
         // Drop the selection when the selected device disappears from the result.
-        LaunchedEffect(markers) {
-            selectionController.onMarkersChanged(markers.map { it.deviceId }.toSet())
+        LaunchedEffect(agedDevices) {
+            selectionController.onMarkersChanged(agedDevices.map { it.deviceId }.toSet())
         }
 
         Column(
@@ -189,31 +205,26 @@ fun LocationsScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-val selectedMarker = selectedDeviceId?.let { id ->
-            markers.firstOrNull { it.deviceId == id }
-        }
-        // Freshness is a per-device property shown in the details panel; the
-        // global strip above the map only surfaces transient states.
-        val statusText = when {
-            selectedMarker == null -> null
-            selectedMarker.status == LocationStatus.AVAILABLE ->
-                updatedFrom(selectedMarker.publishedAtEpochMs)
-            selectedMarker.status == LocationStatus.STALE ->
-                lastLocationFrom(selectedMarker.publishedAtEpochMs)
-            else -> stringResource(R.string.locations_location_unavailable)
-        }
-        StatusBanner(
-            connecting = showConnectionSpinner,
-            queryFailed = queryFailed,
-            unreachable = relayUnreachable,
-            onRetry = { relayController.probe() },
-        )
+            val selectedDevice = selectedDeviceId?.let { id ->
+                agedDevices.firstOrNull { it.deviceId == id }
+            }
+            // Position age (from recordedAt) and presence age (from publishedAt)
+            // are separate lines; presence never alters the position text.
+            val positionText = selectedDevice?.let { devicePositionText(it, nowMs) }
+            val presenceText = selectedDevice?.let { devicePresenceText(it, nowMs) }
+            StatusBanner(
+                connecting = showConnectionSpinner,
+                queryFailed = queryFailed,
+                unreachable = relayUnreachable,
+                hasData = mapMarkers.isNotEmpty(),
+                onRetry = { relayController.probe() },
+            )
 
             // The map fills the remaining space; the selector floats above it in
             // an elevated, backgrounded layer so it can never be overlapped.
             Box(modifier = Modifier.fillMaxSize()) {
                 LocationsMap(
-                    devices = markers,
+                    devices = mapMarkers,
                     selectedDeviceId = selectedDeviceId,
                     focusRequest = focusRequest,
                     onDeviceSelected = { deviceId ->
@@ -224,39 +235,42 @@ val selectedMarker = selectedDeviceId?.let { id ->
                 )
 
                 when {
-                    markers.isEmpty() && showConnectionSpinner ->
+                    agedDevices.isEmpty() && showConnectionSpinner ->
                         CenterMessage(
                             showProgress = true,
                             message = stringResource(R.string.locations_connecting),
                         )
-                    markers.isEmpty() && relayUnreachable ->
+                    agedDevices.isEmpty() && relayUnreachable ->
                         CenterMessage(
                             message = stringResource(R.string.locations_connection_error),
                             onRetry = { relayController.probe() },
                         )
-                    markers.isEmpty() && queryFailed ->
+                    agedDevices.isEmpty() && queryFailed ->
                         CenterMessage(
                             message = stringResource(R.string.locations_error),
                             onRetry = { relayController.probe() },
                         )
-                    markers.isEmpty() && result.status == MapQueryStatus.OK ->
+                    mapMarkers.isEmpty() && result.status == MapQueryStatus.OK ->
                         CenterMessage(
                             message = stringResource(R.string.locations_empty),
                             subtitle = stringResource(R.string.locations_never_shared),
                         )
                 }
 
-                if (markers.isNotEmpty()) {
+                if (agedDevices.isNotEmpty()) {
                     DeviceChips(
-                        markers = markers,
+                        devices = agedDevices,
                         selectedDeviceId = selectedDeviceId,
                         onSelect = { deviceId ->
-                            selectionController.selectDevice(deviceId, hasCoordinates = true)
+                            selectionController.selectDevice(
+                                deviceId,
+                                hasCoordinates = mapMarkers.any { it.deviceId == deviceId },
+                            )
                         },
-modifier = Modifier
-            .align(Alignment.TopCenter)
-            .padding(top = 8.dp)
-            .zIndex(1f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                            .zIndex(1f),
                     )
                 }
 
@@ -264,12 +278,13 @@ modifier = Modifier
                 // bottom so the map stays the dominant element (no scrim, no
                 // navigation). Coordinates are only shown here; they never reach
                 // Diagnostics/logs.
-                if (detailsVisible && selectedMarker != null) {
-                    val detail = remember(selectedMarker) { buildDeviceDetail(selectedMarker) }
+                if (detailsVisible && selectedDevice != null) {
+                    val detail = remember(selectedDevice) { buildDeviceDetail(selectedDevice) }
                     val copiedMessage = stringResource(R.string.locations_copied)
                     DeviceDetailSheet(
                         detail = detail,
-                        updatedText = statusText,
+                        positionText = positionText,
+                        presenceText = presenceText,
                         onCopy = {
                             if (detail.coordinates != null) {
                                 clipboard.setText(AnnotatedString(detail.coordinates))
@@ -279,7 +294,10 @@ modifier = Modifier
                             }
                         },
                         onCenter = {
-                            selectionController.selectDevice(detail.deviceId, hasCoordinates = true)
+                            selectionController.selectDevice(
+                                detail.deviceId,
+                                hasCoordinates = mapMarkers.any { it.deviceId == detail.deviceId },
+                            )
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -294,15 +312,16 @@ modifier = Modifier
 
 /**
  * Single status strip above the map, shown only for transient states
- * (connecting, query failure, unreachable). The healthy state renders nothing,
- * freeing vertical space for the map; freshness lives in the per-device details
- * panel instead of a redundant global timestamp.
+ * (connecting, query failure, unreachable). Relay connectivity is an
+ * independent dimension from position/presence freshness: the local aging of
+ * the last snapshot keeps running while the banner reports the sync problem.
  */
 @Composable
 private fun StatusBanner(
     connecting: Boolean,
     queryFailed: Boolean,
     unreachable: Boolean,
+    hasData: Boolean,
     onRetry: () -> Unit,
 ) {
     Row(
@@ -327,7 +346,13 @@ private fun StatusBanner(
             }
             queryFailed || unreachable -> {
                 Text(
-                    text = stringResource(R.string.locations_error),
+                    // When a last snapshot is still shown, say explicitly that
+                    // it is not syncing instead of a bare "could not load".
+                    text = if (hasData) {
+                        stringResource(R.string.locations_data_not_syncing)
+                    } else {
+                        stringResource(R.string.locations_error)
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),
@@ -343,30 +368,64 @@ private fun StatusBanner(
     }
 }
 
-/** "Updated ..." for an AVAILABLE selected device (its last publication). */
+/**
+ * Re-classifies a device's position age against [nowMs], from `recordedAt`
+ * only. UNKNOWN keeps the last-known coordinates but is never labeled as
+ * current; a future timestamp shows no age at all (conservative policy).
+ */
 @Composable
-private fun updatedFrom(publishedAtEpochMs: Long?): String? {
-    if (publishedAtEpochMs == null) return null
-    val minutes = (System.currentTimeMillis() - publishedAtEpochMs) / 60_000L
-    val ago = if (minutes < 1) {
-        stringResource(R.string.locations_just_now)
-    } else {
-        stringResource(R.string.locations_minutes_ago, minutes)
+private fun devicePositionText(device: DeviceLocationState, nowMs: Long): String? {
+    // NO_POSITION has no position line; the coordinates row already says
+    // "No location available" without inventing anything.
+    val known = device.position as? PositionState.Known ?: return null
+    val age = nowMs - known.recordedAtEpochMs
+    return when (known.freshness) {
+        PositionFreshness.AVAILABLE ->
+            stringResource(R.string.locations_updated_at, ageAgo(age))
+        PositionFreshness.STALE ->
+            stringResource(R.string.locations_last_position, ageAgo(age))
+        PositionFreshness.UNKNOWN ->
+            if (age >= 0) {
+                stringResource(R.string.locations_last_known_location, ageAgo(age))
+            } else {
+                stringResource(R.string.locations_last_known_location_no_age)
+            }
     }
-    return stringResource(R.string.locations_updated_at, ago)
 }
 
-/** "Last location ..." for a STALE selected device. */
+/**
+ * Device presence line, from `publishedAt` only. Omitted when there is no
+ * valid publish timestamp; never inferred from the position.
+ */
 @Composable
-private fun lastLocationFrom(publishedAtEpochMs: Long?): String? {
-    if (publishedAtEpochMs == null) return null
-    val minutes = (System.currentTimeMillis() - publishedAtEpochMs) / 60_000L
-    val ago = if (minutes < 1) {
+private fun devicePresenceText(device: DeviceLocationState, nowMs: Long): String? {
+    val publishedAt = device.publishedAtEpochMs ?: return null
+    if (device.presence == PresenceFreshness.UNKNOWN) return null
+    return stringResource(R.string.locations_device_seen, ageAgo(nowMs - publishedAt))
+}
+
+@Composable
+private fun ageAgo(ageMs: Long): String =
+    if (ageMs < 60_000L) {
         stringResource(R.string.locations_just_now)
     } else {
-        stringResource(R.string.locations_minutes_ago, minutes)
+        stringResource(R.string.locations_minutes_ago, ageMs / 60_000L)
     }
-    return stringResource(R.string.locations_last_location_ago, ago)
+
+/**
+ * A lightweight wall-clock ticker for the Locations screen only. It produces a
+ * new `now` every [intervalMs] while composed (and stops automatically when the
+ * screen leaves), so freshness ages locally without a relay request, location
+ * acquisition or publish.
+ */
+@Composable
+private fun rememberNowMs(intervalMs: Long): State<Long> = produceState(
+    initialValue = System.currentTimeMillis(),
+) {
+    while (true) {
+        delay(intervalMs)
+        value = System.currentTimeMillis()
+    }
 }
 
 /**
@@ -376,7 +435,7 @@ private fun lastLocationFrom(publishedAtEpochMs: Long?): String? {
  */
 @Composable
 private fun DeviceChips(
-    markers: List<DeviceMarker>,
+    devices: List<DeviceLocationState>,
     selectedDeviceId: String?,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -392,11 +451,11 @@ private fun DeviceChips(
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(markers, key = { it.deviceId }) { marker ->
+            items(devices, key = { it.deviceId }) { device ->
                 DeviceChip(
-                    marker = marker,
-                    selected = marker.deviceId == selectedDeviceId,
-                    onClick = { onSelect(marker.deviceId) },
+                    device = device,
+                    selected = device.deviceId == selectedDeviceId,
+                    onClick = { onSelect(device.deviceId) },
                 )
             }
         }
@@ -405,16 +464,13 @@ private fun DeviceChips(
 
 @Composable
 private fun DeviceChip(
-    marker: DeviceMarker,
+    device: DeviceLocationState,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val dotColor = DeviceColorResolver.colorFor(marker.deviceId)
-    val statusText = when (marker.status) {
-        LocationStatus.AVAILABLE -> null
-        LocationStatus.STALE -> stringResource(R.string.locations_status_stale)
-        LocationStatus.UNAVAILABLE -> stringResource(R.string.locations_status_offline)
-    }
+    val dotColor = DeviceColorResolver.colorFor(device.deviceId)
+    val stale = (device.position as? PositionState.Known)?.freshness == PositionFreshness.STALE
+    val badge = if (stale) stringResource(R.string.locations_status_stale) else null
     Surface(
         shape = CircleShape,
         color = if (selected) {
@@ -435,13 +491,13 @@ private fun DeviceChip(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = marker.label,
+                text = device.label,
                 style = MaterialTheme.typography.labelMedium,
             )
-            if (statusText != null) {
+            if (badge != null) {
                 Spacer(Modifier.width(3.dp))
                 Text(
-                    text = statusText,
+                    text = badge,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -458,15 +514,16 @@ private fun DeviceChip(
 @Composable
 private fun DeviceDetailSheet(
     detail: DeviceDetailUiState,
-    updatedText: String?,
+    positionText: String?,
+    presenceText: String?,
     onCopy: () -> Unit,
     onCenter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val statusLabel = when (detail.status) {
-        LocationStatus.STALE -> stringResource(R.string.locations_status_stale)
-        LocationStatus.UNAVAILABLE -> stringResource(R.string.locations_status_offline)
-        LocationStatus.AVAILABLE -> null
+    val statusLabel = if (detail.positionFreshness == PositionFreshness.STALE) {
+        stringResource(R.string.locations_status_stale)
+    } else {
+        null
     }
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -490,9 +547,16 @@ private fun DeviceDetailSheet(
                     )
                 }
             }
-            if (updatedText != null) {
+            if (positionText != null) {
                 Text(
-                    text = updatedText,
+                    text = positionText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (presenceText != null) {
+                Text(
+                    text = presenceText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -589,3 +653,6 @@ private fun CenterMessage(
 /** Map-active poll cadence. Mirrors the FGS active interval so the frame the
  *  user is looking at is roughly as fresh as the published positions. */
 private const val MAP_POLL_INTERVAL_MS = 30_000L
+
+/** Local freshness re-evaluation cadence while the Locations screen is open. */
+private const val AGING_TICK_MS = 1_000L

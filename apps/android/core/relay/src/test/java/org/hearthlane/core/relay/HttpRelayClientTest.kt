@@ -163,7 +163,7 @@ class HttpRelayClientTest {
 
         assertEquals(-23.5, location?.latitude ?: 0.0, 0.0001)
         assertEquals(12.5f, location?.accuracy ?: 0f, 0.0001f)
-        assertEquals(1700000000000L, location?.recordedAtEpochMs)
+        assertEquals(1700000000000L, location?.recordedAtEpochMs ?: -1L)
     }
 
     @Test

@@ -1,7 +1,10 @@
 package org.hearthlane.ui.locations
 
-import org.hearthlane.core.relay.LocationStatus
+import org.hearthlane.core.relay.PositionFreshness
+import org.hearthlane.core.relay.PresenceFreshness
+import org.hearthlane.location.DeviceLocationState
 import org.hearthlane.location.DeviceMarker
+import org.hearthlane.location.PositionState
 import java.util.Locale
 
 /**
@@ -43,15 +46,14 @@ fun copyCoordinatesText(latitude: Double, longitude: Double): String =
     formatCoordinates(latitude, longitude)
 
 /**
- * Every device with a valid location and a usable accuracy warrants an accuracy
- * circle, permanently — independent of selection and of the details panel. An
- * UNAVAILABLE device (no usable last position) gets no circle; a STALE device
- * keeps the circle for its last known accuracy.
+ * Every plotted marker (AVAILABLE or STALE) with a usable accuracy warrants an
+ * accuracy circle, permanently — independent of selection and of the details
+ * panel. Devices with no current position are never passed here (UNKNOWN and
+ * NO_POSITION have no normal marker); a STALE device keeps the circle for its
+ * last known accuracy.
  */
 fun devicesWithAccuracyCircle(devices: List<DeviceMarker>): List<DeviceMarker> =
-    devices.filter {
-        it.status != LocationStatus.UNAVAILABLE && shouldShowAccuracyCircle(it.accuracyMeters)
-    }
+    devices.filter { shouldShowAccuracyCircle(it.accuracyMeters) }
 
 /**
  * Reconciliation plan for the accuracy circles between two polls. The overlay
@@ -79,31 +81,38 @@ fun planAccuracyCircles(previousWanted: Set<String>, devices: List<DeviceMarker>
 /**
  * Pure content for the compact detail panel of the selected device.
  *
- * A STALE device keeps its (last-known) coordinates and accuracy circle but the
- * UI labels the freshness explicitly; an UNAVAILABLE device offers no
- * coordinates and no copy action. Accuracy never upgrades a stale/offline state.
+ * A device with a known position exposes its (last-known) coordinates, accuracy
+ * and copy action even when the position is STALE or UNKNOWN; [positionFreshness]
+ * is null only for NO_POSITION (no usable location at all), which offers no
+ * coordinates and no copy. Accuracy never upgrades a stale/unknown state.
+ *
+ * Presence is carried separately and never influences the position fields.
  */
 data class DeviceDetailUiState(
     val deviceId: String,
     val label: String,
-    val status: LocationStatus,
+    /** Null when the device has no usable position (NO_POSITION). */
+    val positionFreshness: PositionFreshness?,
+    val presence: PresenceFreshness,
     val accuracyLabel: String?,
     val coordinates: String?,
     val canCopy: Boolean,
     val showAccuracyCircle: Boolean,
 )
 
-/** Derives the detail state from a plotted marker (which always has a position). */
-fun buildDeviceDetail(marker: DeviceMarker): DeviceDetailUiState = DeviceDetailUiState(
-    deviceId = marker.deviceId,
-    label = marker.label,
-    status = marker.status,
-    accuracyLabel = formatAccuracy(marker.accuracyMeters),
-    coordinates = if (marker.status == LocationStatus.UNAVAILABLE) {
-        null
-    } else {
-        formatCoordinates(marker.latitude, marker.longitude)
-    },
-    canCopy = marker.status != LocationStatus.UNAVAILABLE,
-    showAccuracyCircle = shouldShowAccuracyCircle(marker.accuracyMeters),
-)
+/** Derives the detail state from a device's position/presence dimensions. */
+fun buildDeviceDetail(device: DeviceLocationState): DeviceDetailUiState {
+    val known = device.position as? PositionState.Known
+    return DeviceDetailUiState(
+        deviceId = device.deviceId,
+        label = device.label,
+        positionFreshness = known?.freshness,
+        presence = device.presence,
+        accuracyLabel = known?.let { formatAccuracy(it.accuracyMeters) },
+        coordinates = known?.let { formatCoordinates(it.latitude, it.longitude) },
+        canCopy = known != null,
+        showAccuracyCircle = known != null &&
+            known.freshness != PositionFreshness.UNKNOWN &&
+            shouldShowAccuracyCircle(known.accuracyMeters),
+    )
+}

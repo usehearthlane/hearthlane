@@ -25,7 +25,7 @@ class MapActiveQueryController(
     data class State(
         val running: Boolean = false,
         val updateCount: Int = 0,
-        val markers: List<DeviceMarker> = emptyList(),
+        val devices: List<DeviceLocationState> = emptyList(),
         /** Null until the first cycle completes; then [MapQueryStatus]. */
         val status: MapQueryStatus? = null,
         val lastError: String? = null,
@@ -49,7 +49,7 @@ class MapActiveQueryController(
                     // failure must never blank the map the user is looking at.
                     it.copy(
                         updateCount = it.updateCount + 1,
-                        markers = if (result.status == MapQueryStatus.OK) result.markers else it.markers,
+                        devices = if (result.status == MapQueryStatus.OK) result.devices else it.devices,
                         status = result.status,
                         lastError = result.errorMessage,
                         lastQueryAtMs = System.currentTimeMillis(),

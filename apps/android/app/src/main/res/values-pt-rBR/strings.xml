@@ -113,9 +113,11 @@
     <string name="locations_just_now">agora mesmo</string>
     <string name="locations_minutes_ago">há %1$d min</string>
     <string name="locations_status_stale">antigo</string>
-    <string name="locations_status_offline">offline</string>
-    <string name="locations_last_location_ago">Última localização %1$s</string>
-    <string name="locations_location_unavailable">Localização indisponível</string>
+    <string name="locations_last_position">Última posição %1$s</string>
+    <string name="locations_last_known_location">Última localização conhecida %1$s</string>
+    <string name="locations_last_known_location_no_age">Última localização conhecida</string>
+    <string name="locations_device_seen">Visto %1$s</string>
+    <string name="locations_data_not_syncing">Os dados podem estar desatualizados</string>
     <string name="locations_precision_label">Precisão</string>
     <string name="locations_coordinates_label">Localização</string>
     <string name="locations_accuracy_unavailable">Indisponível</string>

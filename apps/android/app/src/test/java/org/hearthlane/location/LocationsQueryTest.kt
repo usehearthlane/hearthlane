@@ -1,7 +1,8 @@
 package org.hearthlane.location
 
 import org.hearthlane.core.relay.DeviceLocation
-import org.hearthlane.core.relay.LocationStatus
+import org.hearthlane.core.relay.PositionFreshness
+import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.test.FakeRelayClient
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -9,10 +10,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Tests for the Locations query: last-known semantics, freshness derivation
- * from the publication age and the distinct failure outcomes.
+ * Tests for the Locations query: last-known semantics, position freshness from
+ * `recordedAt`, presence from `publishedAt` (independent dimensions) and the
+ * distinct failure outcomes.
  */
 class LocationsQueryTest {
+
+    private val minute = 60_000L
 
     private fun queryFor(
         relay: FakeRelayClient,
@@ -22,16 +26,19 @@ class LocationsQueryTest {
         clockMs = { clockMs },
     )
 
+    private fun DeviceLocationState.known(): PositionState.Known =
+        position as PositionState.Known
+
     @Test
-    fun `empty relay resolves to OK with no markers`() = runTest {
+    fun `empty relay resolves to OK with no devices`() = runTest {
         val result = queryFor(FakeRelayClient()).run()
 
         assertEquals(MapQueryStatus.OK, result.status)
-        assertTrue(result.markers.isEmpty())
+        assertTrue(result.devices.isEmpty())
     }
 
     @Test
-    fun `device with location gets a marker labelled by nickname`() = runTest {
+    fun `device with location gets a known position labelled by nickname`() = runTest {
         val relay = FakeRelayClient()
         relay.setNickname("d1", "Mom")
         relay.publishLocation(
@@ -42,12 +49,11 @@ class LocationsQueryTest {
         val result = queryFor(relay, clockMs = 1_000L).run()
 
         assertEquals(MapQueryStatus.OK, result.status)
-        assertEquals(1, result.markers.size)
-        val marker = result.markers[0]
-        assertEquals("d1", marker.deviceId)
-        assertEquals("Mom", marker.label)
-        assertEquals(-23.5, marker.latitude, 0.0)
-        assertEquals(15f, marker.accuracyMeters, 0f)
+        val device = result.devices.single()
+        assertEquals("d1", device.deviceId)
+        assertEquals("Mom", device.label)
+        assertEquals(-23.5, device.known().latitude, 0.0)
+        assertEquals(15f, device.known().accuracyMeters, 0f)
     }
 
     @Test
@@ -60,47 +66,66 @@ class LocationsQueryTest {
 
         val result = queryFor(relay).run()
 
-        assertEquals("d1", result.markers.single().label)
+        assertEquals("d1", result.devices.single().label)
     }
 
     @Test
-    fun `devices without a location are omitted`() = runTest {
+    fun `devices unknown to the relay are omitted`() = runTest {
         val relay = FakeRelayClient()
         relay.publishLocation(
             "d1",
             DeviceLocation(latitude = -23.5, longitude = -46.6, accuracy = 15f, recordedAtEpochMs = 500L),
         )
-        // d2 was never published: only d1 becomes a marker.
+        // d2 was never published nor nicknamed: the relay does not know it.
 
         val result = queryFor(relay).run()
 
-        assertEquals(listOf("d1"), result.markers.map { it.deviceId })
+        assertEquals(listOf("d1"), result.devices.map { it.deviceId })
     }
 
     @Test
-    fun `freshness derives from publication age`() = runTest {
+    fun `position freshness derives from recordedAt boundaries`() = runTest {
         val relay = FakeRelayClient()
-        relay.publishLocation("d1", DeviceLocation(-1.0, 2.0, 10f, 100L))
-        // publishedAtEpochMs is stamped by the fake at publish time; use a clock
-        // 5 minutes after publication -> AVAILABLE.
-        val result = queryFor(
-            relay,
-            clockMs = publishClock(relay, 5 * 60_000L),
-        ).run()
+        val recordedAt = 1_000_000L
+        relay.publishLocation("d1", DeviceLocation(-1.0, 2.0, 10f, recordedAt))
 
-        assertEquals(LocationStatus.AVAILABLE, result.markers.single().status)
+        val available = queryFor(relay, clockMs = recordedAt + 10 * minute).run()
+        val stale = queryFor(relay, clockMs = recordedAt + 10 * minute + 1_000L).run()
+        val atLimit = queryFor(relay, clockMs = recordedAt + 60 * minute).run()
+        val unknown = queryFor(relay, clockMs = recordedAt + 60 * minute + 1_000L).run()
+
+        assertEquals(PositionFreshness.AVAILABLE, available.devices.single().known().freshness)
+        assertEquals(PositionFreshness.STALE, stale.devices.single().known().freshness)
+        assertEquals(PositionFreshness.STALE, atLimit.devices.single().known().freshness)
+        assertEquals(PositionFreshness.UNKNOWN, unknown.devices.single().known().freshness)
     }
 
     @Test
-    fun `long silence degrades the status to stale then unavailable`() = runTest {
+    fun `position freshness ignores publishedAt`() = runTest {
         val relay = FakeRelayClient()
-        relay.publishLocation("d1", DeviceLocation(-1.0, 2.0, 10f, 0L))
+        val now = System.currentTimeMillis()
+        // Measured two hours ago, but published just now by the fake.
+        relay.publishLocation("d1", DeviceLocation(-1.0, 2.0, 10f, recordedAtEpochMs = now - 2 * 60 * minute))
+        val publishedAt = relay.getLocation("d1")!!.publishedAtEpochMs!!
 
-        val stale = queryFor(relay, clockMs = publishClock(relay, 30 * 60_000L)).run()
-        val gone = queryFor(relay, clockMs = publishClock(relay, 90 * 60_000L)).run()
+        val result = queryFor(relay, clockMs = publishedAt + 2 * minute).run()
 
-        assertEquals(LocationStatus.STALE, stale.markers.single().status)
-        assertEquals(LocationStatus.UNAVAILABLE, gone.markers.single().status)
+        assertEquals(PositionFreshness.UNKNOWN, result.devices.single().known().freshness)
+        assertEquals(PresenceFreshness.RECENT, result.devices.single().presence)
+        assertTrue(publishedAt > now - 2 * 60 * minute)
+    }
+
+    @Test
+    fun `device without a usable recordedAt is NO_POSITION but keeps presence`() = runTest {
+        val relay = FakeRelayClient()
+        relay.publishLocation("d1", DeviceLocation(1.0, 2.0, 10f, recordedAtEpochMs = null))
+        val publishedAt = relay.getLocation("d1")!!.publishedAtEpochMs!!
+
+        val result = queryFor(relay, clockMs = publishedAt + minute).run()
+
+        val device = result.devices.single()
+        assertTrue(device.position is PositionState.None)
+        assertEquals(PresenceFreshness.RECENT, device.presence)
     }
 
     @Test
@@ -108,7 +133,7 @@ class LocationsQueryTest {
         val result = LocationsQuery(client = { null }).run()
 
         assertEquals(MapQueryStatus.RELAY_UNREACHABLE, result.status)
-        assertTrue(result.markers.isEmpty())
+        assertTrue(result.devices.isEmpty())
     }
 
     @Test
@@ -118,10 +143,5 @@ class LocationsQueryTest {
 
         assertEquals(MapQueryStatus.ERROR, result.status)
         assertTrue(!result.errorMessage.isNullOrBlank())
-    }
-
-    private suspend fun publishClock(relay: FakeRelayClient, offsetMs: Long): Long {
-        val published = relay.getLocation("d1")!!.publishedAtEpochMs!!
-        return published + offsetMs
     }
 }

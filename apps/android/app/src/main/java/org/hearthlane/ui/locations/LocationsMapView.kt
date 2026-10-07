@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.toDrawable
+import org.hearthlane.core.relay.PositionFreshness
 import org.hearthlane.location.DeviceMarker
 import org.hearthlane.location.FocusRequest
 import org.osmdroid.config.Configuration
@@ -139,15 +140,21 @@ private class DeviceMarkersOverlay(private val map: MapView) {
     private val accuracyPolygons = mutableMapOf<String, Polygon>()
     private var centered = false
     private var selected: String? = null
+    private var staleIds: Set<String> = emptySet()
     private var onSelect: (String) -> Unit = {}
 
     fun update(devices: List<DeviceMarker>, onSelect: (String) -> Unit) {
         this.onSelect = onSelect
+        staleIds = devices
+            .filter { it.freshness == PositionFreshness.STALE }
+            .map { it.deviceId }
+            .toSet()
         val nextIds = devices.map { it.deviceId }.toSet()
         markers.keys.filterNot { it in nextIds }.forEach { id ->
             map.overlays.remove(markers.remove(id))
         }
         for (device in devices) {
+            val stale = device.deviceId in staleIds
             val marker = markers[device.deviceId]
             if (marker == null) {
                 Marker(map).apply {
@@ -155,7 +162,7 @@ private class DeviceMarkersOverlay(private val map: MapView) {
                     title = device.label
                     infoWindow = null
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                    icon = markerIcon(device.deviceId, selected = false)
+                    icon = markerIcon(device.deviceId, selected = false, stale = stale)
                     setOnMarkerClickListener { _, _ ->
                         this@DeviceMarkersOverlay.onSelect(device.deviceId)
                         true
@@ -167,6 +174,13 @@ private class DeviceMarkersOverlay(private val map: MapView) {
             } else {
                 marker.position = GeoPoint(device.latitude, device.longitude)
                 marker.title = device.label
+                // Refresh the icon so a freshness change (AVAILABLE <-> STALE)
+                // is reflected without a selection change.
+                marker.icon = markerIcon(
+                    device.deviceId,
+                    selected = device.deviceId == selected,
+                    stale = stale,
+                )
             }
         }
         reconcileAccuracyCircles(devices)
@@ -185,7 +199,7 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         if (deviceId == selected) return
         selected = deviceId
         for (id in markers.keys) {
-            markers[id]?.icon = markerIcon(id, selected = id == deviceId)
+            markers[id]?.icon = markerIcon(id, selected = id == deviceId, stale = id in staleIds)
         }
         applyCircleSelection()
         map.invalidate()
@@ -229,17 +243,27 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         }
     }
 
-    /** Selection emphasis only: the selected device's circle gets a stronger
-     *  fill and outline; the others stay discreet. All circles remain visible. */
+    /** Selection/freshness emphasis: the selected device's circle gets a
+     *  stronger fill and outline, a STALE device's circle is more discreet than
+     *  a current one, and the rest stay discreet. All circles remain visible. */
     private fun applyCircleSelection() {
         for ((id, polygon) in accuracyPolygons) {
             val isSelected = id == selected
+            val isStale = id in staleIds
             val argb = DeviceColorResolver.colorFor(id).toArgb()
-            polygon.setFillColor(
-                translucentFill(argb, if (isSelected) SELECTED_FILL_ALPHA else UNSELECTED_FILL_ALPHA),
-            )
+            val fillAlpha = when {
+                isSelected -> SELECTED_FILL_ALPHA
+                isStale -> STALE_FILL_ALPHA
+                else -> UNSELECTED_FILL_ALPHA
+            }
+            val strokeWidth = when {
+                isSelected -> SELECTED_STROKE_WIDTH
+                isStale -> STALE_STROKE_WIDTH
+                else -> UNSELECTED_STROKE_WIDTH
+            }
+            polygon.setFillColor(translucentFill(argb, fillAlpha))
             polygon.setStrokeColor(argb)
-            polygon.setStrokeWidth(if (isSelected) SELECTED_STROKE_WIDTH else UNSELECTED_STROKE_WIDTH)
+            polygon.setStrokeWidth(strokeWidth)
         }
     }
 
@@ -254,7 +278,7 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         map.controller.animateTo(point, zoom, FOCUS_ANIMATION_MS)
     }
 
-    private fun markerIcon(deviceId: String, selected: Boolean): BitmapDrawable {
+    private fun markerIcon(deviceId: String, selected: Boolean, stale: Boolean): BitmapDrawable {
         val color = DeviceColorResolver.colorFor(deviceId).toArgb()
         val size = if (selected) SELECTED_SIZE else BASE_SIZE
         val radius = if (selected) SELECTED_RADIUS else BASE_RADIUS
@@ -263,7 +287,11 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         val center = size / 2f
         canvas.drawCircle(center, center, radius, ringPaint)
         canvas.drawCircle(center, center, radius - RING_WIDTH, fillPaint(color))
-        return bitmap.toDrawable(map.context.resources)
+        val drawable = bitmap.toDrawable(map.context.resources)
+        // De-emphasize a stale marker through opacity, not color alone. The
+        // selected marker always stays fully opaque.
+        if (stale && !selected) drawable.alpha = STALE_MARKER_ALPHA
+        return drawable
     }
 
     /** Bounds the view around the devices with a small padding for the edge marker. */
@@ -290,13 +318,19 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         const val SELECTED_RADIUS = 31f
         const val RING_WIDTH = 5f
 
-        /** Accuracy circle emphasis by selection. Unselected devices stay
-         *  discreet (~9% fill); the selected device gets a stronger fill
-         *  (~14%) and a more evident outline. Markers always dominate. */
+        /** Accuracy circle emphasis by selection and freshness. Unselected
+         *  current devices stay discreet (~9% fill); the selected device gets a
+         *  stronger fill (~14%); a stale device is fainter still. Markers
+         *  always dominate. */
         const val UNSELECTED_FILL_ALPHA = 0x18
         const val SELECTED_FILL_ALPHA = 0x24
+        const val STALE_FILL_ALPHA = 0x0E
         const val UNSELECTED_STROKE_WIDTH = 2f
         const val SELECTED_STROKE_WIDTH = 3f
+        const val STALE_STROKE_WIDTH = 1.5f
+
+        /** Stale marker opacity (out of 255): de-emphasized but still legible. */
+        const val STALE_MARKER_ALPHA = 150
 
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE

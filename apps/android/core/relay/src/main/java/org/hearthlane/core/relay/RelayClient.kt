@@ -51,6 +51,8 @@ class HttpRelayClient(
 ) : RelayClient {
 
     override suspend fun publishLocation(deviceId: String, location: DeviceLocation): Int {
+        val recordedAt = location.recordedAtEpochMs
+            ?: throw RelayException("publish location requires recordedAtEpochMs")
         val response = request(
             method = "PUT",
             url = "${apiBase()}/devices/$deviceId/location",
@@ -59,7 +61,7 @@ class HttpRelayClient(
                 location.latitude,
                 location.longitude,
                 location.accuracy,
-                location.recordedAtEpochMs,
+                recordedAt,
             ),
         )
         if (response.statusCode !in 200..299) {

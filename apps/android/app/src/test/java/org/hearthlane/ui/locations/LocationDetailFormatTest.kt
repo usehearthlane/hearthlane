@@ -1,7 +1,10 @@
 package org.hearthlane.ui.locations
 
-import org.hearthlane.core.relay.LocationStatus
+import org.hearthlane.core.relay.PositionFreshness
+import org.hearthlane.core.relay.PresenceFreshness
+import org.hearthlane.location.DeviceLocationState
 import org.hearthlane.location.DeviceMarker
+import org.hearthlane.location.PositionState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,24 +14,50 @@ import org.junit.Test
 /**
  * Tests for the Locations detail formatting: the accuracy-circle decision, the
  * coordinate/accuracy labels and the clipboard text, all pure and locale-safe.
+ * Position and presence are independent inputs.
  */
 class LocationDetailFormatTest {
 
-    private fun marker(
+    private fun device(
         deviceId: String = "d1",
-        status: LocationStatus = LocationStatus.AVAILABLE,
+        freshness: PositionFreshness = PositionFreshness.AVAILABLE,
         accuracy: Float = 18.4f,
         latitude: Double = -23.550520,
         longitude: Double = -46.633308,
+        presence: PresenceFreshness = PresenceFreshness.RECENT,
+    ) = DeviceLocationState(
+        deviceId = deviceId,
+        label = "Hall",
+        position = PositionState.Known(
+            latitude = latitude,
+            longitude = longitude,
+            accuracyMeters = accuracy,
+            recordedAtEpochMs = 1_700_000_000_000L,
+            freshness = freshness,
+        ),
+        publishedAtEpochMs = 1_700_000_000_500L,
+        presence = presence,
+    )
+
+    private fun noPosition(presence: PresenceFreshness = PresenceFreshness.UNKNOWN) = DeviceLocationState(
+        deviceId = "d1",
+        label = "Hall",
+        position = PositionState.None,
+        publishedAtEpochMs = null,
+        presence = presence,
+    )
+
+    private fun marker(
+        deviceId: String = "d1",
+        freshness: PositionFreshness = PositionFreshness.AVAILABLE,
+        accuracy: Float = 18.4f,
     ) = DeviceMarker(
         deviceId = deviceId,
         label = "Hall",
-        latitude = latitude,
-        longitude = longitude,
+        latitude = -23.550520,
+        longitude = -46.633308,
         accuracyMeters = accuracy,
-        status = status,
-        recordedAtEpochMs = 1_700_000_000_000L,
-        publishedAtEpochMs = 1_700_000_000_500L,
+        freshness = freshness,
     )
 
     @Test
@@ -90,9 +119,9 @@ class LocationDetailFormatTest {
 
     @Test
     fun `available device exposes coordinates accuracy and copy`() {
-        val detail = buildDeviceDetail(marker(status = LocationStatus.AVAILABLE))
+        val detail = buildDeviceDetail(device(freshness = PositionFreshness.AVAILABLE))
 
-        assertEquals(LocationStatus.AVAILABLE, detail.status)
+        assertEquals(PositionFreshness.AVAILABLE, detail.positionFreshness)
         assertEquals("-23.550520,-46.633308", detail.coordinates)
         assertEquals("±18 m", detail.accuracyLabel)
         assertTrue(detail.canCopy)
@@ -101,26 +130,47 @@ class LocationDetailFormatTest {
 
     @Test
     fun `stale device keeps its last known location but stays stale`() {
-        val detail = buildDeviceDetail(marker(status = LocationStatus.STALE))
+        val detail = buildDeviceDetail(device(freshness = PositionFreshness.STALE))
 
-        assertEquals("a stale marker must not be upgraded by accuracy", LocationStatus.STALE, detail.status)
+        assertEquals("a stale position must not be upgraded by accuracy", PositionFreshness.STALE, detail.positionFreshness)
         assertEquals("-23.550520,-46.633308", detail.coordinates)
         assertTrue(detail.canCopy)
         assertTrue(detail.showAccuracyCircle)
     }
 
     @Test
-    fun `unavailable device offers no coordinates and no copy`() {
-        val detail = buildDeviceDetail(marker(status = LocationStatus.UNAVAILABLE))
+    fun `unknown device preserves the last known location but no circle`() {
+        val detail = buildDeviceDetail(device(freshness = PositionFreshness.UNKNOWN))
 
-        assertEquals(LocationStatus.UNAVAILABLE, detail.status)
-        assertNull("an unavailable device must not invent coordinates", detail.coordinates)
+        assertEquals(PositionFreshness.UNKNOWN, detail.positionFreshness)
+        assertEquals("an UNKNOWN position keeps the last known coordinates", "-23.550520,-46.633308", detail.coordinates)
+        assertTrue(detail.canCopy)
+        assertFalse("an UNKNOWN position must not draw a current accuracy circle", detail.showAccuracyCircle)
+    }
+
+    @Test
+    fun `no-position device offers no coordinates and no copy`() {
+        val detail = buildDeviceDetail(noPosition(presence = PresenceFreshness.RECENT))
+
+        assertNull(detail.positionFreshness)
+        assertNull("a device with no position must not invent coordinates", detail.coordinates)
         assertFalse("copy must be disabled without a location", detail.canCopy)
+        assertEquals(PresenceFreshness.RECENT, detail.presence)
+    }
+
+    @Test
+    fun `presence is carried independently of the position`() {
+        val detail = buildDeviceDetail(
+            device(freshness = PositionFreshness.UNKNOWN, presence = PresenceFreshness.OLD),
+        )
+
+        assertEquals(PositionFreshness.UNKNOWN, detail.positionFreshness)
+        assertEquals(PresenceFreshness.OLD, detail.presence)
     }
 
     @Test
     fun `invalid accuracy on a marker yields unavailable precision and no circle`() {
-        val detail = buildDeviceDetail(marker(accuracy = Float.NaN))
+        val detail = buildDeviceDetail(device(accuracy = Float.NaN))
 
         assertNull(detail.accuracyLabel)
         assertFalse(detail.showAccuracyCircle)
@@ -138,8 +188,6 @@ class LocationDetailFormatTest {
 
     @Test
     fun `a circle is planned regardless of selection`() {
-        // The plan never receives a selection or details flag: a non-selected
-        // device with a valid accuracy still warrants a circle.
         val devices = listOf(marker(deviceId = "d1", accuracy = 12f), marker(deviceId = "d2", accuracy = 30f))
 
         assertEquals(setOf("d1", "d2"), devicesWithAccuracyCircle(devices).map { it.deviceId }.toSet())
@@ -147,8 +195,6 @@ class LocationDetailFormatTest {
 
     @Test
     fun `closing details never removes a circle`() {
-        // detailsVisible is not part of the plan signature; the circle depends
-        // only on location + accuracy, so the plan is unchanged by the panel.
         val devices = listOf(marker(accuracy = 18.4f))
 
         val first = planAccuracyCircles(previousWanted = emptySet(), devices = devices)
@@ -168,8 +214,6 @@ class LocationDetailFormatTest {
 
     @Test
     fun `selection only affects visual emphasis not circle existence`() {
-        // The plan is purely structural; selection emphasis is applied in the
-        // overlay when painting, never in the existence decision.
         val devices = listOf(marker(deviceId = "d1", accuracy = 12f), marker(deviceId = "d2", accuracy = 30f))
         val plan = planAccuracyCircles(emptySet(), devices)
 
@@ -185,15 +229,8 @@ class LocationDetailFormatTest {
     }
 
     @Test
-    fun `unavailable device yields no circle`() {
-        val devices = listOf(marker(status = LocationStatus.UNAVAILABLE, accuracy = 18.4f))
-
-        assertTrue("an unavailable device must not show a precision circle", devicesWithAccuracyCircle(devices).isEmpty())
-    }
-
-    @Test
     fun `stale device keeps its last accuracy circle`() {
-        val devices = listOf(marker(status = LocationStatus.STALE, accuracy = 18.4f))
+        val devices = listOf(marker(freshness = PositionFreshness.STALE, accuracy = 18.4f))
 
         assertEquals(listOf("d1"), devicesWithAccuracyCircle(devices).map { it.deviceId })
     }

@@ -16,8 +16,13 @@ data class DeviceLocation(
     val longitude: Double,
     /** Horizontal accuracy in meters. */
     val accuracy: Float,
-    /** Device wall clock from [android.location.Location.getTime]. */
-    val recordedAtEpochMs: Long,
+    /**
+     * Device wall clock from [android.location.Location.getTime], in epoch ms.
+     * Null when the relay response carries no usable measurement timestamp, so
+     * "absent" stays distinguishable from epoch 0. The write path always sends
+     * a concrete value.
+     */
+    val recordedAtEpochMs: Long? = null,
     /** Assigned by the relay at publish time; null before the first publish. */
     val publishedAtEpochMs: Long? = null,
 )
@@ -27,31 +32,6 @@ data class DeviceInfo(
     val deviceId: String,
     val nickname: String? = null,
 )
-
-/** Presentation state derived from the age of the last publication. */
-enum class LocationStatus { AVAILABLE, STALE, UNAVAILABLE }
-
-/**
- * Available/Stale/Unavailable derivation. The relay never deletes a location;
- * the client decides the state from [DeviceLocation.publishedAtEpochMs] age.
- * Thresholds are experimental (10 min / 60 min) and may change with product
- * data.
- */
-object LocationStatusRules {
-
-    const val AVAILABLE_AGE_MS = 10 * 60_000L
-    const val STALE_AGE_MS = 60 * 60_000L
-
-    fun statusFor(publishedAtEpochMs: Long?, nowEpochMs: Long): LocationStatus {
-        if (publishedAtEpochMs == null) return LocationStatus.UNAVAILABLE
-        val age = nowEpochMs - publishedAtEpochMs
-        return when {
-            age < AVAILABLE_AGE_MS -> LocationStatus.AVAILABLE
-            age < STALE_AGE_MS -> LocationStatus.STALE
-            else -> LocationStatus.UNAVAILABLE
-        }
-    }
-}
 
 /** Contract JSON: parses the relay response shapes and builds request bodies. */
 object RelayContractJson {
@@ -64,7 +44,7 @@ object RelayContractJson {
             latitude = latitude,
             longitude = longitude,
             accuracy = numberField(json, "accuracy")?.toFloat() ?: 0f,
-            recordedAtEpochMs = numberField(json, "recordedAtEpochMs")?.toLong() ?: 0L,
+            recordedAtEpochMs = numberField(json, "recordedAtEpochMs")?.toLong(),
             publishedAtEpochMs = numberField(json, "publishedAtEpochMs")?.toLong(),
         )
     }
