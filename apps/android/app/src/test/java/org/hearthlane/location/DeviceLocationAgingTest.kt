@@ -3,8 +3,10 @@ package org.hearthlane.location
 import org.hearthlane.core.relay.PositionFreshness
 import org.hearthlane.core.relay.PresenceFreshness
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -135,5 +137,53 @@ class DeviceLocationAgingTest {
         assertEquals(PositionFreshness.STALE, stale.toMarker()!!.freshness)
         assertNull("an UNKNOWN position must not plot a normal marker", unknown.toMarker())
         assertNull("NO_POSITION must never invent a marker", noneState().toMarker())
+    }
+
+    // ---- Historical (last-known) projection: UI-only, separate from toMarker ----
+
+    @Test
+    fun `last-known projection exists only for an unknown known position`() {
+        val available = knownState(recordedAt = t).resolvedAt(t + 5 * minute)
+        val stale = knownState(recordedAt = t).resolvedAt(t + 25 * minute)
+        val unknown = knownState(recordedAt = t).resolvedAt(t + 2 * 60 * minute)
+
+        assertNull("AVAILABLE already has a normal marker", available.toLastKnownMarker())
+        assertNull("STALE already has a normal marker", stale.toLastKnownMarker())
+        assertNotNull(unknown.toLastKnownMarker())
+        assertEquals("the historical projection keeps the coordinates", 1.0, unknown.toLastKnownMarker()!!.latitude, 0.0)
+        assertEquals(2.0, unknown.toLastKnownMarker()!!.longitude, 0.0)
+        assertNull("NO_POSITION has nothing to reveal", noneState().toLastKnownMarker())
+    }
+
+    @Test
+    fun `unknown stays out of the normal list but is reveal-able historically`() {
+        val unknown = knownState(recordedAt = t).resolvedAt(t + 2 * 60 * minute)
+
+        assertNull(unknown.toMarker())
+        assertNotNull(unknown.toLastKnownMarker())
+        assertEquals(PositionFreshness.UNKNOWN, unknown.toLastKnownMarker()!!.freshness)
+    }
+
+    @Test
+    fun `a freshness upgrade swaps the historical projection for a normal marker`() {
+        val recordedAt = t
+        val unknown = knownState(recordedAt).resolvedAt(t + 2 * 60 * minute)
+        val available = knownState(recordedAt).resolvedAt(t + 5 * minute)
+
+        assertNotNull(unknown.toLastKnownMarker())
+        assertNull(unknown.toMarker())
+        assertNull(available.toLastKnownMarker())
+        assertNotNull(available.toMarker())
+    }
+
+    @Test
+    fun `cached position counts known exactly when a usable position exists`() {
+        val unknown = knownState(recordedAt = t).resolvedAt(t + 2 * 60 * minute)
+        val available = knownState(recordedAt = t).resolvedAt(t + 5 * minute)
+
+        assertTrue("an UNKNOWN last-known is still cached data", hasCachedPosition(listOf(unknown)))
+        assertTrue(hasCachedPosition(listOf(available)))
+        assertFalse("NO_POSITION is not cached data", hasCachedPosition(listOf(noneState())))
+        assertFalse(hasCachedPosition(emptyList()))
     }
 }

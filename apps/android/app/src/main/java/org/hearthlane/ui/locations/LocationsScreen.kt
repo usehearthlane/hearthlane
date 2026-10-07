@@ -67,7 +67,9 @@ import org.hearthlane.location.MapActiveQueryController
 import org.hearthlane.location.PositionState
 import org.hearthlane.location.PublisherMode
 import org.hearthlane.location.MapQueryStatus
+import org.hearthlane.location.hasCachedPosition
 import org.hearthlane.location.resolvedAt
+import org.hearthlane.location.toLastKnownMarker
 import org.hearthlane.location.toMarker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -116,6 +118,7 @@ fun LocationsScreen(
     val result by queryController.state.collectAsState()
     val selectedDeviceId by selectionController.selectedDeviceId.collectAsState()
     val detailsVisible by selectionController.detailsVisible.collectAsState()
+    val revealedLastKnownDeviceId by selectionController.revealedLastKnownDeviceId.collectAsState()
     val focusRequest by selectionController.focusRequests.collectAsState()
     val connection by relayController.connection.collectAsState()
     val connecting by relayController.connecting.collectAsState()
@@ -189,15 +192,34 @@ fun LocationsScreen(
         // query result, so this is pure and never touches the relay.
         val agedDevices = remember(devices, nowMs) { devices.map { it.resolvedAt(nowMs) } }
         val mapMarkers = agedDevices.mapNotNull { it.toMarker() }
+        // Historical (last-known) projections exist only for UNKNOWN positions
+        // and are never merged into mapMarkers, so normal markers, accuracy
+        // circles, stale styling and auto-fit stay untouched.
+        val lastKnownMarkers = agedDevices.mapNotNull { it.toLastKnownMarker() }
+        val lastKnownMarker = revealedLastKnownDeviceId?.let { revealed ->
+            lastKnownMarkers.firstOrNull { it.deviceId == revealed }
+        }
+        // Cached last-known data still counts as data for the connectivity
+        // banner: UNKNOWN is not "nothing was loaded".
+        val hasCachedData = hasCachedPosition(agedDevices)
+        val emptyMessage = locationsMapMessage(
+            deviceCount = agedDevices.size,
+            normalMarkerCount = mapMarkers.size,
+            lastKnownCount = lastKnownMarkers.size,
+            historicalRevealed = lastKnownMarker != null,
+        )
         val relayUnreachable =
             connection is RelayConnection.Failed || result.status == MapQueryStatus.RELAY_UNREACHABLE
         val queryFailed = result.status == MapQueryStatus.ERROR
         val showConnectionSpinner =
             result.status == null && (connecting || !connected) && !relayUnreachable
 
-        // Drop the selection when the selected device disappears from the result.
+        // Drop the selection when the selected device disappears from the result,
+        // and drop a historical reveal that is no longer reveal-able (device gone
+        // or its freshness upgraded to STALE/AVAILABLE).
         LaunchedEffect(agedDevices) {
             selectionController.onMarkersChanged(agedDevices.map { it.deviceId }.toSet())
+            selectionController.reconcileLastKnown(lastKnownMarkers.map { it.deviceId }.toSet())
         }
 
         Column(
@@ -216,7 +238,7 @@ fun LocationsScreen(
                 connecting = showConnectionSpinner,
                 queryFailed = queryFailed,
                 unreachable = relayUnreachable,
-                hasData = mapMarkers.isNotEmpty(),
+                hasData = hasCachedData,
                 onRetry = { relayController.probe() },
             )
 
@@ -225,6 +247,7 @@ fun LocationsScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 LocationsMap(
                     devices = mapMarkers,
+                    lastKnownMarker = lastKnownMarker,
                     selectedDeviceId = selectedDeviceId,
                     focusRequest = focusRequest,
                     onDeviceSelected = { deviceId ->
@@ -250,11 +273,25 @@ fun LocationsScreen(
                             message = stringResource(R.string.locations_error),
                             onRetry = { relayController.probe() },
                         )
-                    mapMarkers.isEmpty() && result.status == MapQueryStatus.OK ->
-                        CenterMessage(
+                    result.status == MapQueryStatus.OK -> when (emptyMessage) {
+                        // No devices at all, or devices that never supplied a
+                        // usable position: nothing has been shared yet.
+                        LocationsMapMessage.NO_DEVICES,
+                        LocationsMapMessage.NO_POSITION,
+                        -> CenterMessage(
                             message = stringResource(R.string.locations_empty),
                             subtitle = stringResource(R.string.locations_never_shared),
                         )
+                        // Only UNKNOWN last-known positions exist: a location
+                        // WAS shared, so never say otherwise.
+                        LocationsMapMessage.LAST_KNOWN_ONLY -> CenterMessage(
+                            message = stringResource(R.string.locations_no_recent_location),
+                            subtitle = stringResource(R.string.locations_last_known_hint),
+                        )
+                        // Normal markers (or a revealed historical marker) are
+                        // on the map: no overlay.
+                        LocationsMapMessage.NONE -> Unit
+                    }
                 }
 
                 if (agedDevices.isNotEmpty()) {
@@ -298,6 +335,9 @@ fun LocationsScreen(
                                 detail.deviceId,
                                 hasCoordinates = mapMarkers.any { it.deviceId == detail.deviceId },
                             )
+                        },
+                        onShowLastKnown = {
+                            selectionController.revealLastKnown(detail.deviceId)
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -405,12 +445,7 @@ private fun devicePresenceText(device: DeviceLocationState, nowMs: Long): String
 }
 
 @Composable
-private fun ageAgo(ageMs: Long): String =
-    if (ageMs < 60_000L) {
-        stringResource(R.string.locations_just_now)
-    } else {
-        stringResource(R.string.locations_minutes_ago, ageMs / 60_000L)
-    }
+private fun ageAgo(ageMs: Long): String = formatAge(LocalContext.current, ageMs)
 
 /**
  * A lightweight wall-clock ticker for the Locations screen only. It produces a
@@ -518,6 +553,7 @@ private fun DeviceDetailSheet(
     presenceText: String?,
     onCopy: () -> Unit,
     onCenter: () -> Unit,
+    onShowLastKnown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val statusLabel = if (detail.positionFreshness == PositionFreshness.STALE) {
@@ -525,6 +561,7 @@ private fun DeviceDetailSheet(
     } else {
         null
     }
+    val locationAction = detailLocationAction(detail.positionFreshness)
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -582,8 +619,17 @@ private fun DeviceDetailSheet(
                 TextButton(onClick = onCopy, enabled = detail.canCopy) {
                     Text(stringResource(R.string.locations_copy_location))
                 }
-                TextButton(onClick = onCenter) {
-                    Text(stringResource(R.string.locations_center))
+                // No visible button that performs no action: a normal marker is
+                // centered, an UNKNOWN last-known is revealed explicitly, and a
+                // device with no position offers no map-location action.
+                when (locationAction) {
+                    DetailLocationAction.CENTER -> TextButton(onClick = onCenter) {
+                        Text(stringResource(R.string.locations_center))
+                    }
+                    DetailLocationAction.SHOW_LAST_KNOWN -> TextButton(onClick = onShowLastKnown) {
+                        Text(stringResource(R.string.locations_show_last_known))
+                    }
+                    DetailLocationAction.NONE -> Unit
                 }
             }
         }

@@ -116,3 +116,51 @@ fun buildDeviceDetail(device: DeviceLocationState): DeviceDetailUiState {
             shouldShowAccuracyCircle(known.accuracyMeters),
     )
 }
+
+/**
+ * The map-location action offered for the selected device, derived from its
+ * position freshness. A normal marker (AVAILABLE/STALE) can be centered; an
+ * UNKNOWN last-known can only be revealed explicitly; NO_POSITION offers no
+ * map-location action at all (never a visible button that does nothing).
+ */
+enum class DetailLocationAction { CENTER, SHOW_LAST_KNOWN, NONE }
+
+fun detailLocationAction(positionFreshness: PositionFreshness?): DetailLocationAction =
+    when (positionFreshness) {
+        PositionFreshness.AVAILABLE, PositionFreshness.STALE -> DetailLocationAction.CENTER
+        PositionFreshness.UNKNOWN -> DetailLocationAction.SHOW_LAST_KNOWN
+        null -> DetailLocationAction.NONE
+    }
+
+/**
+ * The message to overlay on the map when nothing is plotted normally. The
+ * classifier is pure (counts/booleans only) so the whole matrix is testable and
+ * never conflates "no location was ever shared" with "only a last-known
+ * position exists".
+ */
+enum class LocationsMapMessage {
+    NONE,
+    NO_DEVICES,
+    NO_POSITION,
+    LAST_KNOWN_ONLY,
+}
+
+/**
+ * Normal markers always win. A revealed historical marker suppresses the
+ * overlay entirely so it is never obscured or contradicted. Otherwise a device
+ * list with only UNKNOWN last-known positions gets its own truthful message,
+ * and a device list with no usable position at all keeps the "never shared"
+ * wording.
+ */
+fun locationsMapMessage(
+    deviceCount: Int,
+    normalMarkerCount: Int,
+    lastKnownCount: Int,
+    historicalRevealed: Boolean,
+): LocationsMapMessage = when {
+    normalMarkerCount > 0 -> LocationsMapMessage.NONE
+    deviceCount == 0 -> LocationsMapMessage.NO_DEVICES
+    historicalRevealed -> LocationsMapMessage.NONE
+    lastKnownCount > 0 -> LocationsMapMessage.LAST_KNOWN_ONLY
+    else -> LocationsMapMessage.NO_POSITION
+}

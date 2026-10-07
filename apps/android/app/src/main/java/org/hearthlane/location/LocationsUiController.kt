@@ -41,21 +41,47 @@ class LocationsUiController(private val scope: CoroutineScope) {
     private val _focusRequests = MutableStateFlow<FocusRequest?>(null)
     val focusRequests: StateFlow<FocusRequest?> = _focusRequests.asStateFlow()
 
+    /**
+     * The single device whose historical (last-known) marker is revealed, or
+     * null. UI-only: it never affects position/presence freshness. At most one
+     * device is revealed at a time.
+     */
+    private val _revealedLastKnownDeviceId = MutableStateFlow<String?>(null)
+    val revealedLastKnownDeviceId: StateFlow<String?> = _revealedLastKnownDeviceId.asStateFlow()
+
     private var epoch = 0L
 
     /**
      * Selects [deviceId], opens the details panel and, only when
      * [hasCoordinates] is true, requests the map to center on it. A device
      * without coordinates stays selected (the selector highlights it) but never
-     * moves the camera to a fake position.
+     * moves the camera to a fake position. Selecting a different device clears
+     * any historical reveal so it is never orphaned.
      */
     fun selectDevice(deviceId: String, hasCoordinates: Boolean) {
         _selectedDeviceId.value = deviceId
         _detailsVisible.value = true
+        if (_revealedLastKnownDeviceId.value != null && _revealedLastKnownDeviceId.value != deviceId) {
+            _revealedLastKnownDeviceId.value = null
+        }
         if (hasCoordinates) {
             epoch += 1
             _focusRequests.value = FocusRequest(deviceId, epoch)
         }
+    }
+
+    /**
+     * Selects [deviceId], opens the details panel and reveals its historical
+     * (last-known) marker, centered. The reveal and the focus request are
+     * emitted together, so the map can register the marker before/while it
+     * focuses (see the map's pending-focus handling).
+     */
+    fun revealLastKnown(deviceId: String) {
+        _selectedDeviceId.value = deviceId
+        _detailsVisible.value = true
+        _revealedLastKnownDeviceId.value = deviceId
+        epoch += 1
+        _focusRequests.value = FocusRequest(deviceId, epoch)
     }
 
     /** Closes the details panel; the selection (highlighted marker) is kept. */
@@ -67,6 +93,7 @@ class LocationsUiController(private val scope: CoroutineScope) {
     fun clearSelection() {
         _selectedDeviceId.value = null
         _detailsVisible.value = false
+        _revealedLastKnownDeviceId.value = null
     }
 
     /** Drops the selection when the selected device is no longer present. */
@@ -75,6 +102,21 @@ class LocationsUiController(private val scope: CoroutineScope) {
         if (selected != null && selected !in deviceIds) {
             _selectedDeviceId.value = null
             _detailsVisible.value = false
+            _revealedLastKnownDeviceId.value = null
+        }
+        if (_revealedLastKnownDeviceId.value != null && _revealedLastKnownDeviceId.value !in deviceIds) {
+            _revealedLastKnownDeviceId.value = null
+        }
+    }
+
+    /**
+     * Clears the historical reveal when the revealed device no longer has a
+     * last-known projection (it disappeared or its freshness upgraded to
+     * STALE/AVAILABLE), so normal marker behavior takes over automatically.
+     */
+    fun reconcileLastKnown(revealableIds: Set<String>) {
+        if (_revealedLastKnownDeviceId.value != null && _revealedLastKnownDeviceId.value !in revealableIds) {
+            _revealedLastKnownDeviceId.value = null
         }
     }
 }

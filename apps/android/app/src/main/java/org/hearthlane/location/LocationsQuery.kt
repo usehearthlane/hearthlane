@@ -92,6 +92,36 @@ fun DeviceLocationState.toMarker(): DeviceMarker? {
     )
 }
 
+/**
+ * The UI-only historical ("last known") marker projection, separate from
+ * [toMarker] and never part of the normal marker list: exactly a known position
+ * whose freshness is [PositionFreshness.UNKNOWN]. AVAILABLE/STALE already have
+ * a normal marker and NO_POSITION has nothing to show, so both return null.
+ * This never changes the freshness classification; it only projects what is
+ * already known into a reveal-able historical marker.
+ */
+fun DeviceLocationState.toLastKnownMarker(): DeviceMarker? {
+    val known = position as? PositionState.Known ?: return null
+    if (known.freshness != PositionFreshness.UNKNOWN) return null
+    return DeviceMarker(
+        deviceId = deviceId,
+        label = label,
+        latitude = known.latitude,
+        longitude = known.longitude,
+        accuracyMeters = known.accuracyMeters,
+        freshness = known.freshness,
+    )
+}
+
+/**
+ * Whether any device carries a cached known position (AVAILABLE, STALE or an
+ * UNKNOWN last-known). Connectivity/banner decisions use this instead of the
+ * normal marker list: cached last-known data is still data even though it is
+ * not plotted normally.
+ */
+fun hasCachedPosition(devices: List<DeviceLocationState>): Boolean =
+    devices.any { it.position is PositionState.Known }
+
 /** Outcome of a single Locations query cycle. */
 enum class MapQueryStatus {
     /** The relay answered; the device list may still be empty (never shared). */

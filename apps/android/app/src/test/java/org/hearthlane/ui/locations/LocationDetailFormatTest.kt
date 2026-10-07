@@ -235,6 +235,28 @@ class LocationDetailFormatTest {
         assertEquals(listOf("d1"), devicesWithAccuracyCircle(devices).map { it.deviceId })
     }
 
+    // ---- Map-location action offered by the details panel ----
+
+    @Test
+    fun `available position offers center`() {
+        assertEquals(DetailLocationAction.CENTER, detailLocationAction(PositionFreshness.AVAILABLE))
+    }
+
+    @Test
+    fun `stale position offers center`() {
+        assertEquals(DetailLocationAction.CENTER, detailLocationAction(PositionFreshness.STALE))
+    }
+
+    @Test
+    fun `unknown position offers show last known`() {
+        assertEquals(DetailLocationAction.SHOW_LAST_KNOWN, detailLocationAction(PositionFreshness.UNKNOWN))
+    }
+
+    @Test
+    fun `no position offers no map-location action`() {
+        assertEquals(DetailLocationAction.NONE, detailLocationAction(null))
+    }
+
     @Test
     fun `removing a device removes its circle from the plan`() {
         val previous = setOf("d1", "d2")

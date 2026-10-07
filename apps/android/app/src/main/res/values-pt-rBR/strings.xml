@@ -109,9 +109,24 @@
     <string name="locations_error">Não foi possível carregar as localizações.</string>
     <string name="locations_connection_error">Não foi possível acessar o servidor.</string>
     <string name="locations_never_shared">Nenhuma localização compartilhada ainda</string>
+    <string name="locations_no_recent_location">Nenhuma localização recente disponível</string>
+    <string name="locations_last_known_hint">Selecione um dispositivo para ver a última localização conhecida.</string>
     <string name="locations_updated_at">Atualizado %1$s</string>
     <string name="locations_just_now">agora mesmo</string>
     <string name="locations_minutes_ago">há %1$d min</string>
+    <string name="locations_age_hours">há %1$d h</string>
+    <plurals name="locations_age_days">
+        <item quantity="one">há %1$d dia</item>
+        <item quantity="other">há %1$d dias</item>
+    </plurals>
+    <plurals name="locations_age_months">
+        <item quantity="one">há %1$d mês</item>
+        <item quantity="other">há %1$d meses</item>
+    </plurals>
+    <plurals name="locations_age_years">
+        <item quantity="one">há %1$d ano</item>
+        <item quantity="other">há %1$d anos</item>
+    </plurals>
     <string name="locations_status_stale">antigo</string>
     <string name="locations_last_position">Última posição %1$s</string>
     <string name="locations_last_known_location">Última localização conhecida %1$s</string>
@@ -123,6 +138,7 @@
     <string name="locations_accuracy_unavailable">Indisponível</string>
     <string name="locations_copy_location">Copiar localização</string>
     <string name="locations_center">Centralizar</string>
+    <string name="locations_show_last_known">Mostrar última localização</string>
     <string name="locations_copied">Localização copiada</string>
     <string name="locations_no_location">Nenhuma localização disponível</string>
 

@@ -161,4 +161,99 @@ class LocationsUiControllerTest {
 
         assertNull(controller.selectedDeviceId.value)
     }
+
+    // ---- Historical (last-known) reveal ----
+
+    @Test
+    fun `reveal sets the revealed id and selects the device`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+
+        controller.revealLastKnown("unknown-device")
+
+        assertEquals("unknown-device", controller.selectedDeviceId.value)
+        assertEquals("unknown-device", controller.revealedLastKnownDeviceId.value)
+        assertTrue(controller.detailsVisible.value)
+    }
+
+    @Test
+    fun `reveal emits a focus request for the revealed device`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+
+        controller.revealLastKnown("unknown-device")
+
+        val request = controller.focusRequests.value
+        assertEquals("unknown-device", request?.deviceId)
+        assertEquals(1L, request?.epoch)
+    }
+
+    @Test
+    fun `only one historical marker is revealed at a time`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+
+        controller.revealLastKnown("a")
+        controller.revealLastKnown("b")
+
+        assertEquals("b", controller.revealedLastKnownDeviceId.value)
+    }
+
+    @Test
+    fun `selecting another device clears the previous reveal`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.revealLastKnown("a")
+
+        controller.selectDevice("b", hasCoordinates = true)
+
+        assertNull("A's historical marker must not be orphaned", controller.revealedLastKnownDeviceId.value)
+        assertEquals("b", controller.selectedDeviceId.value)
+    }
+
+    @Test
+    fun `re-selecting the same revealed device keeps the reveal`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.revealLastKnown("a")
+
+        controller.selectDevice("a", hasCoordinates = false)
+
+        assertEquals("a", controller.revealedLastKnownDeviceId.value)
+    }
+
+    @Test
+    fun `clearSelection clears the reveal`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.revealLastKnown("a")
+
+        controller.clearSelection()
+
+        assertNull(controller.revealedLastKnownDeviceId.value)
+    }
+
+    @Test
+    fun `a gone device clears its reveal`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.revealLastKnown("a")
+
+        controller.onMarkersChanged(setOf("b", "c"))
+
+        assertNull(controller.revealedLastKnownDeviceId.value)
+    }
+
+    @Test
+    fun `reconcile clears the reveal when it is no longer reveal-able`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.revealLastKnown("a")
+
+        controller.reconcileLastKnown(setOf("b"))
+
+        assertNull("an upgraded or gone device must lose its historical reveal", controller.revealedLastKnownDeviceId.value)
+    }
+
+    @Test
+    fun `reconcile keeps the reveal while it stays reveal-able`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.revealLastKnown("a")
+
+        controller.reconcileLastKnown(setOf("a", "b"))
+
+        assertEquals("a", controller.revealedLastKnownDeviceId.value)
+    }
 }
