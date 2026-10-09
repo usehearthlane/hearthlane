@@ -27,6 +27,35 @@ abstractions between them.
 - Project-specific agent instructions live in `apps/android/AGENTS.md` and
   `services/relay/AGENTS.md` and take precedence within their project.
 
+## Contracts
+
+`contracts/relay/` is reserved for the shared Relay API contract (specification,
+JSON examples, compatibility fixtures, documentation). It is intentionally not
+populated yet. Agents may inspect and modify `contracts/relay/**`, but must not
+introduce code generation or change the Relay API without explicit approval.
+
+## Development environment
+
+A single unified development environment lives at the monorepo root:
+
+- `Dockerfile` — based on the former Android environment (Java 21, Android
+  SDK/NDK, Go 1.25, gomobile, OpenCode tooling). This is a superset of the
+  former Relay environment.
+- `compose.yaml` — development only; mounts the monorepo at `/workspace`.
+- `.opencode/` — consolidated OpenCode configuration (private endpoints come
+  from environment variables only).
+- `.dockerignore`
+
+Inside the container the monorepo is available at `/workspace`:
+
+```text
+/workspace/apps/android
+/workspace/services/relay
+```
+
+The root `compose.yaml` is exclusively for development and is unrelated to the
+Relay production deployment. Never deploy from it.
+
 ## Relay deployment
 
 Relay production deployment files remain in `services/relay/deploy/`.
