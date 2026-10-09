@@ -47,6 +47,7 @@ import org.hearthlane.diagnostics.buildLocationDiagnosticsSnapshot
 import org.hearthlane.location.AcquisitionDiagnosticsMonitor
 import org.hearthlane.location.LocationDiagnosticsMonitor
 import org.hearthlane.location.LocationPermissionSnapshot
+import org.hearthlane.location.SseDiagnosticsMonitor
 import org.hearthlane.location.TsnetLifecycleMonitor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +84,7 @@ fun DiagnosticsScreen(
     val publishing by LocationDiagnosticsMonitor.state.collectAsState()
     val tsnetLifecycle by TsnetLifecycleMonitor.state.collectAsState()
     val acquisition by AcquisitionDiagnosticsMonitor.state.collectAsState()
+    val sseState by SseDiagnosticsMonitor.state.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -108,6 +110,7 @@ fun DiagnosticsScreen(
         deviceNickname = nickname,
         tsnet = tsnetLifecycle,
         acquisition = acquisition,
+        sse = sseState,
     )
 
     val report = remember(

@@ -114,6 +114,14 @@ object DiagnosticsReport {
                     "success ${location.tsnetPublishSuccesses}, " +
                     "failures ${location.tsnetPublishFailures}",
             )
+            appendLine("SSE state: ${location.sseConnectionState}")
+            appendLine("SSE transport: ${location.sseActiveTransport ?: "n/a"}")
+            appendLine("SSE last connected: ${location.sseLastConnectedAt ?: "Never"}")
+            appendLine("SSE last keepalive: ${location.sseLastKeepaliveAt ?: "Never"}")
+            appendLine("SSE last event: ${location.sseLastEventAt ?: "Never"}")
+            appendLine("SSE reconnections: ${location.sseReconnectCount}")
+            appendLine("SSE last reconnect reason: ${location.sseLastReconnectReason ?: "n/a"}")
+            appendLine("SSE syncs: ${location.sseSyncCount}, errors: ${location.sseSyncErrors}")
             appendLine("Device ID: ${sanitize(location.deviceId)}")
             appendLine("Device nickname: ${sanitize(location.deviceNickname)}")
         }

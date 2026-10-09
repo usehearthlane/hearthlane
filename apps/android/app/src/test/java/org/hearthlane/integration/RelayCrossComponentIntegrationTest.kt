@@ -5,8 +5,17 @@ import org.hearthlane.core.relay.HttpRelayClient
 import org.hearthlane.core.relay.RelayException
 import org.hearthlane.core.relay.RelayHttpTransport
 import org.hearthlane.core.relay.RelayOrderingRejectedException
+import org.hearthlane.core.relay.RelaySseClient
+import org.hearthlane.core.relay.RelaySseEvent
 import org.hearthlane.core.relay.localRelayHttpTransport
 import org.hearthlane.core.connectivity.HttpBytesResult
+import org.hearthlane.core.connectivity.HttpUrlConnectionStreamGetter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.hearthlane.location.BackgroundLocationPublisher
 import org.hearthlane.location.LocationEvent
 import org.hearthlane.location.LocationEventLog
@@ -591,6 +600,91 @@ class RelayCrossComponentIntegrationTest {
             assertEquals(0, publisher.state.value.presenceCount)
 
             publisher.stop()
+        } finally {
+            relay.close()
+        }
+    }
+
+    // ---------------------------------------------------------- SSE (/events)
+
+    private fun sseClient(baseUrl: String) = RelaySseClient(
+        streamGetter = HttpUrlConnectionStreamGetter(),
+        baseUrl = baseUrl,
+        connectTimeoutMs = 5_000L,
+        inactivityTimeoutMs = 30_000L,
+        dispatcher = Dispatchers.IO,
+    )
+
+    @Test
+    fun `the real relay streams location updated events and the client resyncs`() = runBlocking {
+        val relay = RelayInstance(assumeRelayBinary())
+        try {
+            val http = client(relay.baseUrl)
+            val events = Channel<RelaySseEvent>(Channel.UNLIMITED)
+            val collector = launch(Dispatchers.IO) {
+                sseClient(relay.baseUrl).events().collect { events.send(it) }
+            }
+            try {
+                val ready = withTimeout(10_000) { events.receive() }
+                assertTrue("expected the connected comment, got $ready", ready is RelaySseEvent.Connected)
+
+                val id = "it-sse"
+                assertEquals(204, http.publishLocation(id, DeviceLocation(1.0, 2.0, 5f, 1_000L)))
+
+                val update = withTimeout(10_000) {
+                    var found: RelaySseEvent.LocationUpdated? = null
+                    while (found == null) {
+                        when (val event = events.receive()) {
+                            is RelaySseEvent.LocationUpdated -> found = event
+                            else -> Unit
+                        }
+                    }
+                    found
+                }
+                assertEquals(id, update!!.deviceId)
+
+                // The event is only a notification: the client refreshes via GET.
+                val stored = http.getLocation(id)!!
+                assertEquals(1.0, stored.latitude, 0.0)
+                assertEquals(2.0, stored.longitude, 0.0)
+            } finally {
+                collector.cancel()
+            }
+        } finally {
+            relay.close()
+        }
+    }
+
+    @Test
+    fun `a heartbeat only update does not emit an SSE event`() = runBlocking {
+        val relay = RelayInstance(assumeRelayBinary())
+        try {
+            val http = client(relay.baseUrl)
+            val events = Channel<RelaySseEvent>(Channel.UNLIMITED)
+            val collector = launch(Dispatchers.IO) {
+                sseClient(relay.baseUrl).events().collect { events.send(it) }
+            }
+            try {
+                val ready = withTimeout(10_000) { events.receive() }
+                assertTrue(ready is RelaySseEvent.Connected)
+
+                val id = "it-sse-heartbeat"
+                assertEquals(204, http.publishLocation(id, DeviceLocation(1.0, 2.0, 5f, 1_000L)))
+                // Consume the accepted-update notification.
+                withTimeout(10_000) {
+                    var received = false
+                    while (!received) {
+                        if (events.receive() is RelaySseEvent.LocationUpdated) received = true
+                    }
+                }
+
+                // Equal timestamp: accepted as a heartbeat, no event emitted.
+                assertEquals(204, http.publishLocation(id, DeviceLocation(3.0, 4.0, 5f, 1_000L)))
+                val unexpected = withTimeoutOrNull(1_000) { events.receive() }
+                assertNull("a heartbeat-only update must not emit an event", unexpected)
+            } finally {
+                collector.cancel()
+            }
         } finally {
             relay.close()
         }

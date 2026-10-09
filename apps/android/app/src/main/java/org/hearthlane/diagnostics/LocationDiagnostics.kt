@@ -9,6 +9,7 @@ import org.hearthlane.location.LocationPermissionSnapshot
 import org.hearthlane.location.LocationPolicy
 import org.hearthlane.location.LocationReadStatus
 import org.hearthlane.location.PublishDecisionReason
+import org.hearthlane.location.SseDiagnosticsMonitor
 import org.hearthlane.location.TsnetLifecycleMonitor
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -81,6 +82,16 @@ data class LocationDiagnosticsSnapshot(
     val tsnetPublishAttempts: Int = 0,
     val tsnetPublishSuccesses: Int = 0,
     val tsnetPublishFailures: Int = 0,
+    // Phase 6B Server-Sent Events map-notification session.
+    val sseConnectionState: String = "DISCONNECTED",
+    val sseActiveTransport: String? = null,
+    val sseLastConnectedAt: String? = null,
+    val sseLastKeepaliveAt: String? = null,
+    val sseLastEventAt: String? = null,
+    val sseReconnectCount: Int = 0,
+    val sseLastReconnectReason: String? = null,
+    val sseSyncCount: Int = 0,
+    val sseSyncErrors: Int = 0,
 )
 
 /**
@@ -100,6 +111,7 @@ fun buildLocationDiagnosticsSnapshot(
     deviceNickname: String,
     tsnet: TsnetLifecycleMonitor.State = TsnetLifecycleMonitor.state.value,
     acquisition: AcquisitionDiagnosticsMonitor.State = AcquisitionDiagnosticsMonitor.state.value,
+    sse: SseDiagnosticsMonitor.State = SseDiagnosticsMonitor.state.value,
     minPublishIntervalMs: Long = LocationPolicy.MIN_PUBLISH_INTERVAL_MS,
     distanceThresholdMeters: Double = LocationPolicy.DISTANCE_THRESHOLD_METERS,
     presenceIntervalMs: Long = LocationPolicy.PRESENCE_INTERVAL_MS,
@@ -171,6 +183,15 @@ fun buildLocationDiagnosticsSnapshot(
     tsnetPublishAttempts = tsnet.publishAttemptCount,
     tsnetPublishSuccesses = tsnet.publishSuccessCount,
     tsnetPublishFailures = tsnet.publishFailureCount,
+    sseConnectionState = sse.connectionState,
+    sseActiveTransport = sse.activeTransport,
+    sseLastConnectedAt = timeLabel(sse.lastConnectedAtMs),
+    sseLastKeepaliveAt = timeLabel(sse.lastKeepaliveAtMs),
+    sseLastEventAt = timeLabel(sse.lastEventAtMs),
+    sseReconnectCount = sse.reconnectCount,
+    sseLastReconnectReason = sse.lastReconnectReason,
+    sseSyncCount = sse.syncCount,
+    sseSyncErrors = sse.syncErrorCount,
 )
 
 /** "Waiting" while the loop is up and the last publish succeeded, "Error" when

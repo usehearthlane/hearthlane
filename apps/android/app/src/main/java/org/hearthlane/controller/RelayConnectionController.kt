@@ -9,9 +9,11 @@ import org.hearthlane.core.relay.RelayClient
 import org.hearthlane.core.relay.RelayConfig
 import org.hearthlane.core.relay.RelayConnection
 import org.hearthlane.core.relay.RelayConnectionManager
+import org.hearthlane.core.relay.RelaySseClient
 import org.hearthlane.core.relay.RelayTransportKind
 import org.hearthlane.core.relay.TailscaleRelayTransport
 import org.hearthlane.core.relay.relayHttpTransportFor
+import org.hearthlane.core.relay.relayStreamGetterFor
 import org.hearthlane.core.relay.HttpRelayClient
 import org.hearthlane.location.NetworkTransition
 import org.hearthlane.location.NetworkTransitionMonitor
@@ -249,6 +251,23 @@ class RelayConnectionController internal constructor(
         val baseUrl = settings.relayBaseUrl.value
         return HttpRelayClient(
             transport = relayHttpTransportFor(connection.transport, gateway),
+            baseUrl = baseUrl,
+        )
+    }
+
+    /**
+     * Returns a Server-Sent Events client bound to the winning transport, or
+     * null when the relay was never reached. Mirrors [client]: the SSE stream
+     * uses the same LOCAL / Tailscale routing and the same base URL, so it can
+     * never escape to the wrong network path. The caller owns the returned
+     * client's stream lifecycle (the stream is opened when collected and closed
+     * on cancellation).
+     */
+    suspend fun sseClient(): RelaySseClient? {
+        val connection = _connection.value as? RelayConnection.Connected ?: return null
+        val baseUrl = settings.relayBaseUrl.value
+        return RelaySseClient(
+            streamGetter = relayStreamGetterFor(connection.transport, gateway),
             baseUrl = baseUrl,
         )
     }

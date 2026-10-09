@@ -1,7 +1,5 @@
-package org.hearthlane.core.frigate
+package org.hearthlane.core.connectivity
 
-import org.hearthlane.core.connectivity.HttpStream
-import org.hearthlane.core.connectivity.HttpStreamGetter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -13,7 +11,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * [HttpStreamGetter] over the normal Android network stack
  * (`HttpURLConnection`). Used only for the home-LAN path and never for the
- * Tailscale path.
+ * Tailscale path. Shared by the Frigate playback transport and the Relay SSE
+ * transport.
  *
  * The body is exposed through [HttpStream.read], which reads the connection's
  * [InputStream] incrementally — the response is never materialized whole.
@@ -31,7 +30,8 @@ class HttpUrlConnectionStreamGetter : HttpStreamGetter {
             connection.connectTimeout = connectTimeoutMs.toInt()
             headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
             // No read timeout: the response may stay open for the whole
-            // playback (a stalled peer is interrupted by close() instead).
+            // playback or SSE stream (a stalled peer is interrupted by close()
+            // instead).
             val code = connection.responseCode
             val contentType = connection.getHeaderField("Content-Type")
             val finalUrl = connection.url.toString()

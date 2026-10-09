@@ -73,7 +73,8 @@ import org.hearthlane.location.LocationsUiController
 import org.hearthlane.location.MapActiveQueryController
 import org.hearthlane.location.PositionState
 import org.hearthlane.location.PublisherMode
-import org.hearthlane.location.QueryRefreshBridge
+import org.hearthlane.location.SseDiagnosticsMonitor
+import org.hearthlane.location.SseLocationRefreshController
 import org.hearthlane.location.MapQueryStatus
 import org.hearthlane.location.hasCachedPosition
 import org.hearthlane.location.resolvedAt
@@ -87,9 +88,12 @@ import kotlinx.coroutines.launch
  * location, kept fresh while the screen is open.
  *
  * Behavior (the "map-active" contract):
- * - opening the screen probes the relay and, while the relay answers, queries
- *   immediately and repolls every [MAP_POLL_INTERVAL_MS];
- * - closing the screen stops the loop (the last valid result stays in memory);
+ * - opening the screen probes the relay, opens the `GET /events` SSE session
+ *   and performs one full GET synchronization once the subscription is
+ *   confirmed; subsequent `location.updated` notifications trigger conflated
+ *   refreshes (there is no periodic network polling);
+ * - closing the screen cancels the SSE session, pending retries and the query
+ *   loop (the last valid result stays in memory);
  * - while the screen is open the share service is bumped to the active cadence
  *   (and restored to the background cadence on close) when sharing is enabled;
  * - distinct states: never queried yet / no location shared / server
@@ -112,23 +116,39 @@ fun LocationsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
 
+    // The map is refreshed ONLY by the SSE session: one full GET after the
+    // subscription is confirmed (`: connected`), one GET per `location.updated`
+    // notification (conflated, never overlapping), and a full resync after every
+    // reconnection. There is no periodic network polling. Results feed the SSE
+    // diagnostics sync-error counter.
     val queryController = remember(relayController) {
         MapActiveQueryController(
             query = { LocationsQuery(client = { relayController.client() }).run() },
-            intervalMs = { MAP_POLL_INTERVAL_MS },
             scope = scope,
+            onResult = { _, result ->
+                SseDiagnosticsMonitor.update { s ->
+                    s.copy(
+                        syncErrorCount = s.syncErrorCount +
+                            if (result.status == MapQueryStatus.OK) 0 else 1,
+                    )
+                }
+            },
         )
     }
 
-    // Successful relay probes (screen entry, manual Refresh, automatic network
-    // recovery) request an immediate query independently of the UI-level
-    // `connected` boolean. A failed probe requests nothing, so the cached map
-    // and its stale/unreachable state are preserved.
-    val refreshBridge = remember(relayController, queryController) {
-        QueryRefreshBridge(
-            probeOutcomes = relayController.probeOutcomes,
-            refreshQuery = queryController::refresh,
+    // The SSE session drives the query controller. It reconnects automatically
+    // with backoff and, after every `: connected`, triggers the full GET
+    // synchronization. Successful relay probes (screen entry, manual Refresh,
+    // network recovery) restart the stream so the new transport is used.
+    val sseController = remember(relayController, queryController) {
+        SseLocationRefreshController(
             scope = scope,
+            clientProvider = { relayController.sseClient() },
+            transportProvider = {
+                (relayController.connection.value as? RelayConnection.Connected)?.transport?.name
+            },
+            onSync = { reason -> queryController.refresh(reason) },
+            transportSignals = relayController.probeOutcomes,
         )
     }
 
@@ -163,11 +183,11 @@ fun LocationsScreen(
     // cadence mode changes, so background acquisition/publishing continues.
     val lifecycleOwner = LocalLifecycleOwner.current
     val sharing = rememberUpdatedState(sharingActive)
-    val activeSession = remember(queryController, refreshBridge) {
+    val activeSession = remember(queryController, sseController) {
         LocationsActiveSession(
             onActive = {
                 queryController.start()
-                refreshBridge.start()
+                sseController.start()
                 if (sharing.value) {
                     ContextCompat.startForegroundService(
                         context,
@@ -176,7 +196,7 @@ fun LocationsScreen(
                 }
             },
             onInactive = {
-                refreshBridge.stop()
+                sseController.stop()
                 queryController.stop()
                 if (sharing.value) {
                     ContextCompat.startForegroundService(
@@ -772,10 +792,6 @@ private fun CenterMessage(
         }
     }
 }
-
-/** Map-active poll cadence. Mirrors the FGS active interval so the frame the
- *  user is looking at is roughly as fresh as the published positions. */
-private const val MAP_POLL_INTERVAL_MS = 30_000L
 
 /** Local freshness re-evaluation cadence while the Locations screen is open. */
 private const val AGING_TICK_MS = 1_000L

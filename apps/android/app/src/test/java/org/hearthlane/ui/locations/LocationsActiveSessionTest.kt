@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.hearthlane.location.MapActiveQueryController
+import org.hearthlane.location.MapQueryReason
 import org.hearthlane.location.MapQueryResult
 import org.hearthlane.location.MapQueryStatus
 import org.junit.Assert.assertEquals
@@ -43,18 +44,21 @@ class LocationsActiveSessionTest {
     }
 
     @Test
-    fun `background stops the query loop and foreground restarts it with an immediate query`() = runTest {
+    fun `background stops the query loop and foreground restarts it`() = runTest {
         var queries = 0
         val controller = MapActiveQueryController(
             query = {
                 queries++
                 MapQueryResult(MapQueryStatus.OK)
             },
-            intervalMs = { 30_000L },
             scope = backgroundScope,
         )
         val session = LocationsActiveSession(
-            onActive = { controller.start() },
+            onActive = {
+                controller.start()
+                // The SSE session requests the initial sync once connected.
+                controller.refresh(MapQueryReason.INITIAL)
+            },
             onInactive = { controller.stop() },
         )
 
@@ -69,7 +73,7 @@ class LocationsActiveSessionTest {
 
         session.setActive(true)
         runCurrent()
-        assertEquals("returning to Locations runs an immediate query", 2, queries)
+        assertEquals("returning to Locations resynchronizes", 2, queries)
         assertTrue(controller.state.value.running)
         controller.stop()
     }

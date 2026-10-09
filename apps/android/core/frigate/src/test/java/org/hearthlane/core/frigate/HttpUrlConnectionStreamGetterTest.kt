@@ -1,6 +1,7 @@
 package org.hearthlane.core.frigate
 
 import org.hearthlane.core.connectivity.HttpStream
+import org.hearthlane.core.connectivity.HttpUrlConnectionStreamGetter
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals

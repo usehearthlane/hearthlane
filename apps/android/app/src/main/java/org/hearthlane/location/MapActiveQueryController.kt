@@ -3,36 +3,47 @@ package org.hearthlane.location
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** Why a query cycle ran. Diagnostics and observable refresh semantics. */
 enum class MapQueryReason {
+    /** The first full synchronization after the SSE subscription is confirmed. */
     INITIAL,
-    PERIODIC,
-    MANUAL_REFRESH,
-    NETWORK_RECOVERY,
+
+    /** A `location.updated` SSE notification; the device state is re-fetched. */
+    SSE_EVENT,
+
+    /** A full resynchronization after an SSE reconnection. */
+    RECONNECT,
 }
 
 /**
- * The map-active update loop: while [start] is active, one immediate query
- * runs and then repeats every [intervalMs]. [refresh] requests one extra
- * immediate query on top of the periodic cadence (manual Refresh, network
- * recovery) without starting a second loop. [stop] cancels the loop and any
- * in-flight query (best-effort; no further query ever starts). The previous
- * result stays in memory so a transient failure does not blank the map.
+ * The map-active update loop. While [start] is active the controller waits for
+ * conflated refresh requests and runs exactly one query per request, serially,
+ * so GET requests never overlap. [refresh] requests an immediate query without
+ * starting a second loop; however many refreshes arrive before the next query,
+ * exactly one runs (burst coalescing). [stop] cancels the loop and any
+ * in-flight query.
+ *
+ * Since Phase 6B there is **no periodic network polling**: the only refresh
+ * sources are the SSE session (initial sync after `: connected`, one refresh
+ * per `location.updated`, and a full resync after every reconnection). The
+ * previous result stays in memory so a transient failure does not blank the
+ * map; freshness still ages locally through the UI aging ticker.
  */
 class MapActiveQueryController(
     private val query: suspend () -> MapQueryResult,
-    private val intervalMs: () -> Long,
     private val scope: CoroutineScope,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val emitEvent: (LocationEvent) -> Unit = { LocationEventLog.emit(it) },
+    /** Called after every completed cycle, for diagnostics (sync errors). */
+    private val onResult: (MapQueryReason, MapQueryResult) -> Unit = { _, _ -> },
 ) {
 
     data class State(
@@ -51,9 +62,8 @@ class MapActiveQueryController(
     private var job: Job? = null
 
     /**
-     * Conflated refresh requests: however many refreshes arrive before the
-     * next cycle, exactly one extra immediate query runs. A conflated channel
-     * never leaks an unbounded backlog.
+     * Conflated refresh requests: however many refreshes arrive before the next
+     * cycle, exactly one query runs and no unbounded backlog can build up.
      */
     private val refreshRequests = Channel<MapQueryReason>(Channel.CONFLATED)
 
@@ -62,21 +72,21 @@ class MapActiveQueryController(
         _state.update { it.copy(running = true) }
         emitEvent(LocationEvent(LocationEventLog.EVENT_QUERY_LOOP_START))
         job = scope.launch {
-            var reason = MapQueryReason.INITIAL
             while (isActive) {
+                // The first query runs only when the SSE session confirms the
+                // subscription (`: connected`), preserving the synchronization
+                // contract; there is no periodic tick to fall back on.
+                val reason = refreshRequests.receive()
                 runQuery(reason)
-                if (!isActive) break
-                reason = withRefreshOrDelay()
             }
         }
     }
 
     /**
-     * Requests one immediate query without disturbing the periodic loop or
-     * starting a second one. Safe to call repeatedly (coalesced) and safe
-     * before a scheduled tick. A no-op after [stop].
+     * Requests one immediate query without starting a second loop. Safe to call
+     * repeatedly (coalesced). A no-op after [stop].
      */
-    fun refresh(reason: MapQueryReason = MapQueryReason.MANUAL_REFRESH) {
+    fun refresh(reason: MapQueryReason = MapQueryReason.SSE_EVENT) {
         if (job?.isActive != true) return
         refreshRequests.trySend(reason)
     }
@@ -88,7 +98,7 @@ class MapActiveQueryController(
         _state.update { it.copy(running = false) }
     }
 
-    private suspend fun CoroutineScope.runQuery(reason: MapQueryReason) {
+    private suspend fun runQuery(reason: MapQueryReason) {
         emitEvent(
             LocationEvent(
                 LocationEventLog.EVENT_QUERY_START,
@@ -98,7 +108,7 @@ class MapActiveQueryController(
         val startedAt = clockMs()
         val result = query()
         val elapsedMs = (clockMs() - startedAt).coerceAtLeast(0L)
-        if (!isActive) return
+        if (!currentCoroutineContext().isActive) return
         _state.update {
             // Only a successful cycle replaces the markers: a transient
             // failure must never blank the map the user is looking at.
@@ -122,14 +132,7 @@ class MapActiveQueryController(
                 ),
             ),
         )
-    }
-
-    /** Waits for the periodic interval or a conflated refresh request. */
-    private suspend fun withRefreshOrDelay(): MapQueryReason {
-        val requested = withTimeoutOrNull(intervalMs()) {
-            refreshRequests.receive()
-        }
-        return requested ?: MapQueryReason.PERIODIC
+        onResult(reason, result)
     }
 }
 

@@ -2,6 +2,7 @@ package org.hearthlane.core.frigate
 
 import org.hearthlane.core.connectivity.TsnetGateway
 import org.hearthlane.core.connectivity.HttpStreamGetter
+import org.hearthlane.core.connectivity.HttpUrlConnectionStreamGetter
 
 /**
  * Selects the [HttpStreamGetter] to use for the given [TransportKind].

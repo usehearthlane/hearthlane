@@ -3,6 +3,7 @@ package org.hearthlane.core.frigate
 import org.hearthlane.core.connectivity.TsnetGateway
 import org.hearthlane.core.connectivity.HttpBytesResult
 import org.hearthlane.core.connectivity.HttpStream
+import org.hearthlane.core.connectivity.HttpUrlConnectionStreamGetter
 import org.junit.Assert.assertTrue
 import org.junit.Test
 

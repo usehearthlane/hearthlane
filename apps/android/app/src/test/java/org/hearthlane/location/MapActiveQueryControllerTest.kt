@@ -1,11 +1,11 @@
 package org.hearthlane.location
 
-import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.hearthlane.core.relay.PositionFreshness
+import org.hearthlane.core.relay.PresenceFreshness
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,9 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Tests for the map-active loop: immediate first query, fixed cadence and
- * stop semantics (the previous result is kept, no further query runs). The last
- * snapshot keeps aging locally after a relay failure.
+ * Tests for the SSE-driven map query loop: no query until a refresh is
+ * requested, one query per conflated burst, no overlapping GETs, and stop
+ * semantics. The last snapshot keeps aging locally after a relay failure.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MapActiveQueryControllerTest {
@@ -37,31 +37,80 @@ class MapActiveQueryControllerTest {
     )
 
     @Test
-    fun `start runs an immediate query then repeats at the interval`() = runTest {
-        var counter = 0L
+    fun `start does not query until a refresh is requested`() = runTest {
+        var counter = 0
+        val controller = MapActiveQueryController(
+            query = { counter++; MapQueryResult(MapQueryStatus.OK) },
+            scope = backgroundScope,
+        )
+        controller.start()
+        runCurrent()
+        assertEquals("no periodic polling: no query without a refresh", 0, counter)
+        assertTrue(controller.state.value.running)
+    }
+
+    @Test
+    fun `a refresh runs exactly one immediate query`() = runTest {
+        var counter = 0
         val controller = MapActiveQueryController(
             query = {
                 counter++
-                MapQueryResult(
-                    MapQueryStatus.OK,
-                    devices = listOf(deviceState("d$counter")),
-                )
+                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
             },
-            intervalMs = { 1_000L },
             scope = backgroundScope,
         )
-
         controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
         runCurrent()
-        assertEquals(1, controller.state.value.updateCount)
+        assertEquals(1, counter)
         assertEquals("d1", controller.state.value.devices.single().deviceId)
-        assertTrue(controller.state.value.status == MapQueryStatus.OK)
+        assertEquals(MapQueryStatus.OK, controller.state.value.status)
         assertNull(controller.state.value.lastError)
+    }
 
-        advanceTimeBy(1_000L)
+    @Test
+    fun `a burst of refreshes is coalesced into a single query`() = runTest {
+        var counter = 0
+        val controller = MapActiveQueryController(
+            query = { counter++; MapQueryResult(MapQueryStatus.OK) },
+            scope = backgroundScope,
+        )
+        controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
+        controller.refresh(MapQueryReason.SSE_EVENT)
+        controller.refresh(MapQueryReason.SSE_EVENT)
         runCurrent()
-        assertEquals(2, controller.state.value.updateCount)
-        assertEquals("d2", controller.state.value.devices.single().deviceId)
+        assertEquals(1, counter)
+    }
+
+    @Test
+    fun `an event during a running query is not lost and triggers one follow-up`() = runTest {
+        var counter = 0
+        val firstQuery = CompletableDeferred<Unit>()
+        val controller = MapActiveQueryController(
+            query = {
+                counter++
+                if (counter == 1) firstQuery.await()
+                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
+            },
+            scope = backgroundScope,
+        )
+        controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
+        runCurrent()
+        assertEquals("the initial query is in flight", 1, counter)
+
+        // Several events race with the running GET: they must be condensed into
+        // one follow-up, never dropped.
+        controller.refresh(MapQueryReason.SSE_EVENT)
+        controller.refresh(MapQueryReason.SSE_EVENT)
+        controller.refresh(MapQueryReason.SSE_EVENT)
+        runCurrent()
+        assertEquals("no overlapping GET", 1, counter)
+
+        firstQuery.complete(Unit)
+        runCurrent()
+        assertEquals("exactly one coalesced follow-up GET", 2, counter)
     }
 
     @Test
@@ -75,21 +124,18 @@ class MapActiveQueryControllerTest {
                     MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d1")))
                 }
             },
-            intervalMs = { 1_000L },
             scope = backgroundScope,
         )
-
         controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
         runCurrent()
         assertEquals(1, controller.state.value.devices.size)
 
         failNext = true
-        advanceTimeBy(1_000L)
+        controller.refresh(MapQueryReason.SSE_EVENT)
         runCurrent()
-
-        // Devices survive; the failure is recorded so the UI can surface it.
         assertEquals(1, controller.state.value.devices.size)
-        assertEquals(controller.state.value.status, MapQueryStatus.ERROR)
+        assertEquals(MapQueryStatus.ERROR, controller.state.value.status)
         assertTrue(controller.state.value.lastError != null)
     }
 
@@ -97,19 +143,13 @@ class MapActiveQueryControllerTest {
     fun `preserved snapshot keeps aging locally after a relay failure`() = runTest {
         val recordedAt = 1_000L
         val controller = MapActiveQueryController(
-            query = {
-                // The only successful cycle: the device is AVAILABLE at query
-                // time (recordedAt + 9 min).
-                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d1", recordedAt)))
-            },
-            intervalMs = { 1_000L },
+            query = { MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d1", recordedAt))) },
             scope = backgroundScope,
         )
         controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
         runCurrent()
 
-        // No further relay response: the snapshot is frozen but local aging
-        // keeps advancing, so the same device turns STALE then UNKNOWN.
         val snapshot = controller.state.value.devices
         val atAvailable = snapshot.map { it.resolvedAt(recordedAt + 9 * minute) }.single()
         val atStale = snapshot.map { it.resolvedAt(recordedAt + 20 * minute) }.single()
@@ -124,15 +164,11 @@ class MapActiveQueryControllerTest {
     fun `stop cancels the loop and no further queries run`() = runTest {
         var counter = 0
         val controller = MapActiveQueryController(
-            query = {
-                counter++
-                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("$counter")))
-            },
-            intervalMs = { 1_000L },
+            query = { counter++; MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("$counter"))) },
             scope = backgroundScope,
         )
-
         controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
         runCurrent()
         val countAfterFirst = controller.state.value.updateCount
 
@@ -140,7 +176,7 @@ class MapActiveQueryControllerTest {
         runCurrent()
         assertFalse(controller.state.value.running)
 
-        advanceTimeBy(10_000L)
+        controller.refresh(MapQueryReason.SSE_EVENT)
         runCurrent()
         assertEquals(countAfterFirst, controller.state.value.updateCount)
     }
@@ -149,124 +185,45 @@ class MapActiveQueryControllerTest {
     fun `start while already running is a no-op`() = runTest {
         var counter = 0
         val controller = MapActiveQueryController(
-            query = {
-                counter++
-                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("$counter")))
-            },
-            intervalMs = { 1_000L },
+            query = { counter++; MapQueryResult(MapQueryStatus.OK) },
             scope = backgroundScope,
         )
-
         controller.start()
-        runCurrent()
         controller.start()
-        runCurrent()
-
-        assertEquals(1, controller.state.value.updateCount)
-    }
-
-    @Test
-    fun `refresh runs an immediate query without waiting for the interval`() = runTest {
-        var counter = 0
-        val controller = MapActiveQueryController(
-            query = {
-                counter++
-                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
-            },
-            intervalMs = { 30_000L },
-            scope = backgroundScope,
-        )
-
-        controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
         runCurrent()
         assertEquals(1, counter)
-
-        controller.refresh(MapQueryReason.MANUAL_REFRESH)
-        runCurrent()
-        assertEquals(2, counter)
-        assertEquals(2, controller.state.value.updateCount)
-    }
-
-    @Test
-    fun `refresh near a periodic tick keeps a single loop`() = runTest {
-        var counter = 0
-        val controller = MapActiveQueryController(
-            query = {
-                counter++
-                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
-            },
-            intervalMs = { 1_000L },
-            scope = backgroundScope,
-        )
-
-        controller.start()
-        runCurrent()
-        assertEquals(1, counter)
-
-        advanceTimeBy(1_000L)
-        runCurrent()
-        assertEquals(2, counter)
-
-        controller.refresh()
-        runCurrent()
-        assertEquals(3, counter)
-
-        // The loop keeps running at its normal cadence: no duplicate loop.
-        advanceTimeBy(1_000L)
-        runCurrent()
-        assertEquals(4, counter)
-        assertTrue(controller.state.value.running)
     }
 
     @Test
     fun `refresh after stop is a no-op`() = runTest {
         var counter = 0
         val controller = MapActiveQueryController(
-            query = {
-                counter++
-                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
-            },
-            intervalMs = { 1_000L },
+            query = { counter++; MapQueryResult(MapQueryStatus.OK) },
             scope = backgroundScope,
         )
-
         controller.start()
+        controller.refresh(MapQueryReason.INITIAL)
         runCurrent()
-        val afterFirst = counter
-
         controller.stop()
         runCurrent()
-        controller.refresh()
-        advanceTimeBy(10_000L)
+        controller.refresh(MapQueryReason.SSE_EVENT)
         runCurrent()
-
-        assertEquals(afterFirst, counter)
-        assertFalse(controller.state.value.running)
+        assertEquals(1, counter)
     }
 
     @Test
-    fun `periodic polling remains on the configured interval`() = runTest {
-        var counter = 0
+    fun `onResult reports the reason and outcome`() = runTest {
+        val seen = mutableListOf<Pair<MapQueryReason, MapQueryStatus>>()
         val controller = MapActiveQueryController(
-            query = {
-                counter++
-                MapQueryResult(MapQueryStatus.OK)
-            },
-            intervalMs = { 30_000L },
+            query = { MapQueryResult(MapQueryStatus.OK) },
             scope = backgroundScope,
+            onResult = { reason, result -> seen += reason to result.status },
         )
-
         controller.start()
+        controller.refresh(MapQueryReason.SSE_EVENT)
         runCurrent()
-        assertEquals(1, counter)
-
-        advanceTimeBy(29_999L)
-        runCurrent()
-        assertEquals(1, counter)
-
-        advanceTimeBy(1L)
-        runCurrent()
-        assertEquals(2, counter)
+        assertEquals(listOf(MapQueryReason.SSE_EVENT to MapQueryStatus.OK), seen)
     }
 
     @Test

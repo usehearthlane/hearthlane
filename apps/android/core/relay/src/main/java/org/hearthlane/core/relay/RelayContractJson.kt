@@ -54,6 +54,13 @@ object RelayContractJson {
         arrayElements(json, "devices").mapNotNull(::parseDevice)
 
     /**
+     * The `deviceId` carried by a `GET /events` `location.updated` payload
+     * (`{"deviceId":"..."}`), or null when the payload is malformed or has no
+     * device identifier. The SSE payload never carries coordinates.
+     */
+    fun parseEventDeviceId(json: String): String? = stringField(json, "deviceId")
+
+    /**
      * Error body returned by the relay on a non-2xx response
      * (`{"error":"..."}`), or null when the body is absent or unparseable.
      * Used to distinguish a permanent ordering rejection from any other error.

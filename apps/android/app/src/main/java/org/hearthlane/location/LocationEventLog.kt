@@ -58,6 +58,13 @@ object LocationEventLog {
     const val EVENT_QUERY_START = "query-start"
     const val EVENT_QUERY_END = "query-end"
 
+    // SSE map-notification events (Phase 6B). The stream never carries
+    // coordinates; these only describe the notification channel's lifecycle.
+    const val EVENT_SSE_CONNECTED = "sse-connected"
+    const val EVENT_SSE_RECONNECT = "sse-reconnect"
+    const val EVENT_SSE_SYNC_REQUEST = "sse-sync-request"
+    const val EVENT_SSE_LOCATION_UPDATED = "sse-location-updated"
+
     /** Emits [event] through logcat with the shared tag. */
     fun emit(event: LocationEvent) {
         Log.i(TAG, format(event))
