@@ -258,3 +258,66 @@ It may be revisited as an implementation or configuration mechanism, but it shou
 ---
 
 > **Important:** The existing historical Decision Log entries in this file should remain unchanged below this point. The current project should append new decisions rather than rewriting historical records.
+
+---
+
+### Location V2 and repository consolidation status
+
+**Decision**
+
+Record the current delivery state of the Relay-backed family location work and
+of the repository consolidation, without rewriting the historical entries above.
+
+**Context**
+
+- The Hearthlane Android application and the location relay are now maintained
+  in a single monorepo (`apps/android/` and `services/relay/`). The two
+  components remain independently buildable; only the Relay HTTP contract is
+  shared. The monorepo root also provides one unified development environment
+  (`Dockerfile`, `compose.yaml`, `.opencode/`).
+- The Android app consumes the relay through the documented HTTP contract
+  (`contracts/relay/`, `services/relay/README.md`).
+
+**Status**
+
+- Location V2 (adaptive acquisition, publish policy, presence heartbeats,
+  network recovery, acquisition diagnostics, foreground/background lifecycle,
+  historical markers, follow-device camera and native Navigate chooser) is
+  implemented and covered by unit tests. See `docs/LOCATION.md`.
+- Phase 4.5E: physical movement validation on real devices is **pending**; the
+  feature must not be described as movement-validated until it is performed.
+- Relay Phase 5/5.1 (strict `recordedAtEpochMs` ordering, heartbeat-only equal
+  timestamps, `409 Conflict` rejection, transactional JSON persistence) is
+  implemented and tested locally. It is **not deployed**; relay production
+  deployment still uses the original deployment.
+- The Android client handles the Relay `409 Conflict` publish response as a
+  permanent, per-fix ordering rejection (no transport backoff, stale candidate
+  suppressed, newer fixes resume normally). Compatibility between the Android
+  HTTP client and the Go relay is validated by a cross-component integration
+  test (`RelayCrossComponentIntegrationTest`, opt-in via
+  `HEARTHLANE_RELAY_BIN`); physical movement validation remains pending.
+- Production relay deployment migration is a separate, non-authorized
+  operation; `state.json` must be backed up and the existing Compose
+  project/volume identity confirmed before any migration.
+
+**Rationale**
+
+Persisting the delivery state next to the historical POC decisions keeps the
+plan accurate without erasing prior context, and makes the remaining validation
+and deployment work explicit.
+
+---
+
+### Backlog — Real-time map updates via Server-Sent Events
+
+Status: **BACKLOG** (not implemented).
+
+Scope:
+
+- Relay-to-Android event notifications.
+- Active only while Locations is visible.
+- Initial GET and GET after reconnection.
+- Preserve existing HTTP PUT/GET.
+- Evaluate reduction of 30-second polling.
+- Measure latency, battery and reliability.
+- Validate Tailscale and Nginx Proxy Manager.

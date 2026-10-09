@@ -214,7 +214,18 @@ If the main reason is that it makes homelab administration easier, it is probabl
 
 ## Development
 
-See the documentation under `docs/` for architecture, planning, release procedures, and project decisions.
+See the documentation under `docs/` for architecture, planning, release procedures, and project decisions. The Relay-backed family location implementation is documented in [`docs/LOCATION.md`](docs/LOCATION.md).
+
+### Build and test
+
+```text
+cd apps/android
+./gradlew test lint :app:assembleDebug
+./gradlew :app:assembleUatDebug
+```
+
+The `prod` and `uat` flavors are fully independent applications with separate application IDs. The UAT sandbox is not disposable; see `AGENTS.md` before installing or updating UAT on a device.
+
 
 ## License
 

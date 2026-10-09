@@ -34,6 +34,37 @@ JSON examples, compatibility fixtures, documentation). It is intentionally not
 populated yet. Agents may inspect and modify `contracts/relay/**`, but must not
 introduce code generation or change the Relay API without explicit approval.
 
+The Relay API is the only boundary between the Android application and the
+relay. Contract compatibility must be preserved across both components:
+
+- Never change the Relay HTTP contract (routes, request/response fields,
+  status codes) without explicit approval and a documented justification.
+- Any contract change must keep the Android client (`apps/android/`) compatible,
+  or be documented as an agreed, deliberate breaking change.
+- Before modifying a contract, validate the change against both the relay
+  implementation and the Android client, and run the relay tests
+  (`go test ./...`) plus the Android tests (`./gradlew test`).
+- Never copy code between the two components; the contract is the boundary, not
+  a shared library.
+
+## Build and test commands
+
+Run commands from each component's project root.
+
+| Component | Command | Purpose |
+|---|---|---|
+| Android | `cd apps/android && ./gradlew test` | Unit tests |
+| Android | `cd apps/android && ./gradlew lint` | Lint |
+| Android | `cd apps/android && ./gradlew :app:assembleDebug` | Debug build |
+| Android | `cd apps/android && ./gradlew :app:assembleUatDebug` | UAT build |
+| Relay | `cd services/relay && go build ./...` | Build |
+| Relay | `cd services/relay && go test ./...` | Tests |
+| Relay | `cd services/relay && go test -race ./...` | Race tests |
+| Relay | `cd services/relay && go vet ./...` | Vet |
+
+Never build both components merely because they share a repository; changes to
+one component must not require the other to be rebuilt.
+
 ## Development environment
 
 A single unified development environment lives at the monorepo root:
