@@ -1,0 +1,37 @@
+# Git metadata
+.git
+.gitignore
+.gitattributes
+
+# Build outputs and tool caches
+**/build/
+.gradle/
+.kotlin/
+.cache/
+.tmp/
+.go/
+go-patched/
+node_modules/
+**/node_modules/
+
+# Local diagnostic captures, device logs and UAT backups (never needed in image)
+artifacts/
+*.tar
+hearthlane-*.log
+hearthlane-*.txt
+adb-logcat.txt
+crash.txt
+log.txt
+
+# Secrets and local environment (never copy into the image)
+.env
+.ssh/
+.vault_pass/
+*.jks
+*.keystore
+local.properties
+
+# macOS / editor
+.DS_Store
+.idea/
+*.iml
