@@ -125,19 +125,19 @@ tasks.configureEach {
             val cfg = android.signingConfigs.getByName("release")
             require(cfg.storeFile != null && cfg.storeFile!!.exists()) {
                 "RELEASE_STORE_FILE must point to an existing keystore file for release builds. " +
-                    "See docs/RELEASE.md for the signing setup."
+                    "See README.md (Release procedures) for the signing setup."
             }
             require(!cfg.storePassword.isNullOrBlank()) {
                 "RELEASE_STORE_PASSWORD must be set for release builds. " +
-                    "See docs/RELEASE.md for the signing setup."
+                    "See README.md (Release procedures) for the signing setup."
             }
             require(!cfg.keyAlias.isNullOrBlank()) {
                 "RELEASE_KEY_ALIAS must be set for release builds. " +
-                    "See docs/RELEASE.md for the signing setup."
+                    "See README.md (Release procedures) for the signing setup."
             }
             require(!cfg.keyPassword.isNullOrBlank()) {
                 "RELEASE_KEY_PASSWORD must be set for release builds. " +
-                    "See docs/RELEASE.md for the signing setup."
+                    "See README.md (Release procedures) for the signing setup."
             }
         }
     }

@@ -25,8 +25,8 @@ import kotlinx.coroutines.launch
  *
  * Discovery runs when the shared connection becomes [FrigateConnection.Connected]
  * with a new transport (initial launch or a switch), and on explicit refresh.
- * It does not poll continuously; refresh is manual, matching docs/V1.md
- * section 7.
+ * It does not poll continuously; refresh is manual (see README.md, Frigate
+ * integration).
  */
 class CameraDiscoveryController(
     private val connection: StateFlow<FrigateConnection?>,

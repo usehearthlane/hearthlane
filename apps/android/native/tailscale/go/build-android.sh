@@ -14,7 +14,7 @@
 # The build uses the standard Go toolchain (resolved via go.mod, GOTOOLCHAIN=auto)
 # by default. To validate the Phase 1 netlinkrib experiment, point PATCHED_GOROOT
 # at an isolated Go toolchain built from source with the CL 507415 Android netlink
-# fix applied (see docs/TOOLCHAIN_PATCH.md):
+# fix applied (see README.md, Tailscale networking):
 #   PATCHED_GOROOT=/workspace/go-patched ./build-android.sh
 # The patched toolchain is used only when PATCHED_GOROOT is set explicitly; the
 # normal build never depends on it silently.

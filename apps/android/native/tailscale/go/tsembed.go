@@ -34,7 +34,7 @@ import (
 )
 
 // Connectivity states reported by Status, matching the application-oriented
-// states described in docs/PLAN.md (core/connectivity).
+// states described in README.md (Android application).
 const (
 	stateDisconnected   = "Disconnected"
 	stateAuthenticating = "Authenticating"
@@ -985,7 +985,7 @@ func parseUpstream(addr string) (netip.AddrPort, error) {
 //
 // Transport policy: private split-DNS upstreams (RFC1918, loopback, IPv6 ULA,
 // tailnet CGNAT) are queried TCP-first because the homelab resolver ignores UDP
-// over the subnet route (docs/PLAN.md, 2026-08-11); UDP remains a fallback for
+// over the subnet route (see README.md, Tailscale networking); UDP remains a fallback for
 // resolvers that only answer UDP. Public upstreams keep the standard
 // UDP-then-TCP order, mirroring the official client's forwarder.
 func queryTunnelDNS(ctx context.Context, s *tsnet.Server, upstream netip.AddrPort, query []byte) (dnsAnswer, error) {

@@ -22,7 +22,7 @@ private val Context.appSettingsDataStore by preferencesDataStore(name = "app_set
 /**
  * Persisted application settings (Preferences DataStore).
  *
- * V1 classification (see docs/V1.md section 12): the values held here are
+ * Classification (see README.md, Android application): the values held here are
  * configuration, not secrets — the Hearthlane base domain and the auto-generated
  * node hostname suffix. They are deliberately stored plaintext with the standard
  * Android preferences mechanism; no encryption is added. Tailscale node

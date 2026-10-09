@@ -54,7 +54,7 @@ internal object FrigateCameraConfigParser {
     )
 
     /**
-     * Display-name rule from docs/V1.md section 6.3: the friendly name is used
+     * Display-name rule from README.md (Frigate integration): the friendly name is used
      * when present and non-empty; otherwise the camera key is used with no
      * transformation.
      */

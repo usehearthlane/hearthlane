@@ -8,7 +8,8 @@ package org.hearthlane.core.frigate
  * name comes from the same payload.
  *
  * V1.2 keeps the model intentionally small: only the fields needed to prove
- * camera discovery, the enabled/disabled rule from docs/V1.md section 6.4, and
+ * camera discovery, the enabled/disabled rule from README.md (Frigate
+ * integration), and
  * the per-camera playable resolution against the go2rtc streams. `snapshotUrl`
  * is deferred to V1.3 (Home thumbnails).
  */

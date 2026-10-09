@@ -48,7 +48,7 @@ val goAar = layout.buildDirectory.file("tsembed.aar")
 val explodedDir = layout.buildDirectory.dir("tsembed-exploded")
 val goClassesJar = explodedDir.map { it.file("classes.jar") }
 
-// The Phase 1 netlinkrib fix (docs/TOOLCHAIN_PATCH.md) is required to run tsnet
+// The netlinkrib fix (README.md, Tailscale networking) is required to run tsnet
 // on Android 11+. The isolated patched toolchain at <repo>/go-patched is used
 // by default when present so the standard `./gradlew assembleDebug` produces a
 // device-working APK. An explicit -PgoToolchainRoot still wins; builds without a

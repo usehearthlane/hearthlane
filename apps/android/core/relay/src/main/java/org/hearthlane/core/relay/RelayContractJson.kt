@@ -1,10 +1,11 @@
 package org.hearthlane.core.relay
 
 /**
- * Domain models and JSON parsing for the HYPOTHETICAL relay contract.
+ * Domain models and JSON parsing for the relay HTTP contract.
  *
- * The relay is a future, separate project; this module only consumes the
- * contract (frozen in docs/SPIKE-LOCATION-9-2.md). Nothing here is a server.
+ * This module only consumes the contract; the relay is the separate service in
+ * services/relay/. The contract is documented in README.md (HTTP API). Nothing
+ * here is a server.
  *
  * The model is last-known only: publishing replaces the previous location.
  * There is no history anywhere.

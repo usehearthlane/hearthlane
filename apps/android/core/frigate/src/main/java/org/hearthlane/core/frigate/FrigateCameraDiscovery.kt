@@ -37,7 +37,7 @@ sealed interface CameraDiscoveryState {
  * serves the LOCAL and the TAILSCALE path (selected by the app via
  * [bytesGetterFor]); it never starts or drives the Tailscale node.
  *
- * Rules (docs/V1.md sections 6.1/6.4):
+ * Rules (README.md, Frigate integration):
  *
  * - Disabled cameras (`enabled: false`) are excluded from the result.
  * - A payload with no cameras (or only disabled ones) yields
