@@ -48,6 +48,7 @@ internal class AcquisitionController(
         listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
 
     private val registeredListeners = mutableMapOf<String, LocationListener>()
+    private val lastProviderEnabled = mutableMapOf<String, Boolean>()
     private var gpsJob: Job? = null
     private var evaluationJob: Job? = null
     private var running = false
@@ -62,10 +63,12 @@ internal class AcquisitionController(
         registerContinuousProviders()
         emitEvent(LocationEvent(LocationEventLog.EVENT_ACQUISITION_START))
         AcquisitionDiagnosticsMonitor.onAcquisitionStarted(registeredProviders())
+        evaluateProviderAvailability()
         scope.launch { requestInitialFix() }
         evaluationJob = scope.launch {
             while (isActive) {
                 delay(evaluationIntervalMs)
+                evaluateProviderAvailability()
                 evaluateGps()
             }
         }
@@ -79,10 +82,12 @@ internal class AcquisitionController(
         gpsJob?.cancel()
         gpsJob = null
         policy.onGpsAborted()
-        for ((_, listener) in registeredListeners) {
+        for ((provider, listener) in registeredListeners) {
             runCatching { unregisterUpdates(listener) }
+            AcquisitionDiagnosticsMonitor.onProviderUnregistered(provider)
         }
         registeredListeners.clear()
+        lastProviderEnabled.clear()
         emitEvent(LocationEvent(LocationEventLog.EVENT_ACQUISITION_STOP))
         AcquisitionDiagnosticsMonitor.onAcquisitionStopped()
     }
@@ -105,6 +110,32 @@ internal class AcquisitionController(
                 nowMs = clockMs(),
             ),
         )
+    }
+
+    /**
+     * Periodic provider-availability observation (diagnostic only): records the
+     * enabled flag of every relevant provider and emits a transition event when
+     * it changes, so a physical run can tell "provider disabled" apart from
+     * "provider enabled but silent". No cadence or behavior change.
+     */
+    private fun evaluateProviderAvailability() {
+        for (provider in continuousProviders + LocationManager.GPS_PROVIDER) {
+            val enabled = runCatching { isProviderEnabled(provider) }.getOrDefault(false)
+            AcquisitionDiagnosticsMonitor.onProviderEnabledChanged(provider, enabled)
+            val previous = lastProviderEnabled.put(provider, enabled)
+            if (previous != null && previous != enabled) {
+                emitEvent(
+                    LocationEvent(
+                        if (enabled) {
+                            LocationEventLog.EVENT_PROVIDER_ENABLED
+                        } else {
+                            LocationEventLog.EVENT_PROVIDER_DISABLED
+                        },
+                        listOf("provider" to provider),
+                    ),
+                )
+            }
+        }
     }
 
     private fun evaluateMapActiveGps() {
@@ -155,6 +186,7 @@ internal class AcquisitionController(
                     ),
                 )
                 policy.onGpsCompleted(hasFix = true, nowMs = clockMs())
+                AcquisitionDiagnosticsMonitor.onProviderCallback(LocationManager.GPS_PROVIDER, clockMs())
                 onFix(sample)
             } else {
                 emitEvent(
@@ -181,6 +213,7 @@ internal class AcquisitionController(
                         listOf("provider" to provider),
                     ),
                 )
+                AcquisitionDiagnosticsMonitor.onProviderEnabledChanged(provider, false)
                 continue
             }
             val listener = LocationListener { location -> onListenerFix(provider, location) }
@@ -192,6 +225,7 @@ internal class AcquisitionController(
                     listener,
                 )
                 registeredListeners[provider] = listener
+                AcquisitionDiagnosticsMonitor.onProviderRegistered(provider)
                 emitEvent(
                     LocationEvent(
                         LocationEventLog.EVENT_PROVIDER_REGISTERED,
@@ -199,6 +233,7 @@ internal class AcquisitionController(
                     ),
                 )
             } catch (e: SecurityException) {
+                AcquisitionDiagnosticsMonitor.onProviderRegistrationFailed(provider)
                 emitEvent(
                     LocationEvent(
                         LocationEventLog.EVENT_PROVIDER_REGISTRATION_FAILED,
@@ -213,6 +248,7 @@ internal class AcquisitionController(
                     ),
                 )
             } catch (e: Exception) {
+                AcquisitionDiagnosticsMonitor.onProviderRegistrationFailed(provider)
                 emitEvent(
                     LocationEvent(
                         LocationEventLog.EVENT_PROVIDER_REGISTRATION_FAILED,
@@ -250,6 +286,7 @@ internal class AcquisitionController(
 
     /** Policy observation + publisher handoff (internal so tests can verify). */
     internal fun observeAndForward(sample: LocationSample) {
+        AcquisitionDiagnosticsMonitor.onProviderCallback(sample.provider, clockMs())
         policy.observeFix(
             FixObserved(sample.latitude, sample.longitude, sample.accuracyMeters),
             nowMs = clockMs(),

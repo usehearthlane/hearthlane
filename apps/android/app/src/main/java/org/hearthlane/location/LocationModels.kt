@@ -23,9 +23,20 @@ data class LocationSample(
     /** Time spent acquiring the fix, in ms (0 for a last-known read). */
     val acquisitionMs: Long,
     val fromLastKnown: Boolean,
+    /**
+     * Speed reported by the framework fix, in m/s (NaN when unknown). This is
+     * sanitized movement evidence for diagnostics: it lets a later test tell
+     * "stationary, no callback expected" apart from "moving, callback missing"
+     * without continuous GPS. Never a coordinate.
+     */
+    val speedMps: Float = Float.NaN,
 ) {
     val hasAccuracy: Boolean
         get() = !accuracyMeters.isNaN() && accuracyMeters >= 0f
+
+    /** Whether the fix carries a usable movement speed. */
+    val hasSpeed: Boolean
+        get() = !speedMps.isNaN() && speedMps >= 0f
 }
 
 /** Coarse outcome of a single location read. */

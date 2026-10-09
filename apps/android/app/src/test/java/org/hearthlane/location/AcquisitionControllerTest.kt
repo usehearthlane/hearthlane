@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -73,6 +74,7 @@ class AcquisitionControllerTest {
 
     private fun TestScope.controller(
         evaluationIntervalMs: Long = 600_000L,
+        failNetworkRegistration: Boolean = false,
     ) = AcquisitionController(
         policy = AcquisitionPolicy { a, b -> abs(a.latitude - b.latitude) * 111_320.0 },
         scope = backgroundScope,
@@ -85,7 +87,12 @@ class AcquisitionControllerTest {
                 else -> gpsEnabled
             }
         },
-        registerUpdates = { provider, _, _, _ -> registeredProviders += provider },
+        registerUpdates = { provider, _, _, _ ->
+            if (failNetworkRegistration && provider == LocationManager.NETWORK_PROVIDER) {
+                throw SecurityException("denied")
+            }
+            registeredProviders += provider
+        },
         unregisterUpdates = { unregisterCount++ },
         requestCurrent = { provider, _ ->
             if (provider == LocationManager.GPS_PROVIDER) gpsResult else initialFixResult
@@ -350,6 +357,79 @@ class AcquisitionControllerTest {
             assertFalse("no longitude in $text", text.contains("longitude"))
             assertFalse("no coordinates in $text", text.contains("-23."))
         }
+    }
+
+    @Test
+    fun `listener fix records a provider callback in the diagnostics monitor`() = runTest {
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        events.clear()
+
+        controller.observeAndForward(sample("network", 1.0))
+        runCurrent()
+
+        val state = AcquisitionDiagnosticsMonitor.state.value
+        assertEquals(1, state.networkCallbackCount)
+        assertEquals(timeMs, state.lastNetworkCallbackAtMs)
+        controller.stop()
+    }
+
+    @Test
+    fun `stop unregisters listeners and clears the registered provider set`() = runTest {
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        assertTrue(AcquisitionDiagnosticsMonitor.state.value.registeredProviders.isNotEmpty())
+
+        controller.stop()
+
+        assertTrue(AcquisitionDiagnosticsMonitor.state.value.registeredProviders.isEmpty())
+        assertEquals(2, unregisterCount)
+    }
+
+    @Test
+    fun `provider disable and re-enable are observed`() = runTest {
+        val controller = controller(evaluationIntervalMs = 1_000L)
+        controller.start()
+        runCurrent()
+        assertEquals(
+            true,
+            AcquisitionDiagnosticsMonitor.state.value.providerEnabled[LocationManager.NETWORK_PROVIDER],
+        )
+
+        networkEnabled = false
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertTrue(
+            events.any {
+                it.name == LocationEventLog.EVENT_PROVIDER_DISABLED &&
+                    it.fields.firstOrNull { f -> f.first == "provider" }?.second == LocationManager.NETWORK_PROVIDER
+            },
+        )
+        assertEquals(
+            false,
+            AcquisitionDiagnosticsMonitor.state.value.providerEnabled[LocationManager.NETWORK_PROVIDER],
+        )
+
+        networkEnabled = true
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertTrue(events.any { it.name == LocationEventLog.EVENT_PROVIDER_ENABLED })
+        controller.stop()
+    }
+
+    @Test
+    fun `registration failure is recorded in the diagnostics monitor`() = runTest {
+        val controller = controller(failNetworkRegistration = true)
+        controller.start()
+        runCurrent()
+
+        assertTrue(
+            AcquisitionDiagnosticsMonitor.state.value.registrationFailures
+                .contains(LocationManager.NETWORK_PROVIDER),
+        )
+        controller.stop()
     }
 
     private fun newLocation(provider: String, latitude: Double, accuracy: Float) =

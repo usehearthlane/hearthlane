@@ -8,6 +8,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.drawable.BitmapDrawable
 import android.view.MotionEvent
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,16 +54,22 @@ import kotlin.math.max
 @Composable
 fun LocationsMap(
     devices: List<DeviceMarker>,
-    lastKnownMarker: DeviceMarker?,
+    lastKnownMarkers: List<DeviceMarker>,
     selectedDeviceId: String?,
+    followDeviceId: String?,
     focusRequest: FocusRequest?,
     onDeviceSelected: (String) -> Unit,
     onMapEmptyTap: () -> Unit,
+    onUserCameraDrag: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val state = remember { createMapState(context) }
     val currentOnMapEmptyTap by rememberUpdatedState(onMapEmptyTap)
+    val currentOnUserCameraDrag by rememberUpdatedState(onUserCameraDrag)
+    val panDetector = remember {
+        PanGestureDetector(slopPx = PAN_SLOP_PX, onPan = { currentOnUserCameraDrag() })
+    }
 
     // OSMDroid's lifecycle methods pair with the host lifecycle.
     DisposableEffect(state.map) {
@@ -87,14 +94,43 @@ fun LocationsMap(
         )
     }
 
-    // Keep the normal and historical markers in sync with the latest data
-    // BEFORE any focus request is applied, so a reveal is always focusable.
-    LaunchedEffect(devices) {
-        state.overlay.update(devices, onDeviceSelected)
+    // A raw single-pointer drag is a user pan: following is cancelled, so the
+    // camera never fights the gesture. Programmatic camera animations do not
+    // produce touch events, so they never disable following. Pinch-zoom (two
+    // pointers) is deliberately not a pan, so zoom keeps the follow target.
+    LaunchedEffect(state.map, panDetector) {
+        var lastX = 0f
+        var lastY = 0f
+        state.map.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    panDetector.onTouchDown()
+                    lastX = event.x
+                    lastY = event.y
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> panDetector.onExtraPointerDown()
+                MotionEvent.ACTION_POINTER_UP -> panDetector.onExtraPointerUp()
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastX
+                    val dy = event.y - lastY
+                    lastX = event.x
+                    lastY = event.y
+                    panDetector.onMove(dx, dy)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> panDetector.onTouchEnd()
+                else -> Unit
+            }
+            false
+        }
     }
 
-    LaunchedEffect(lastKnownMarker) {
-        state.overlay.updateLastKnown(lastKnownMarker, onDeviceSelected)
+    // Keep normal and historical markers in sync with the latest data before any
+    // focus request is applied, so every marker (including each UNKNOWN
+    // last-known) is focusable. Successive polls only move markers; once the
+    // initial auto-fit has run (and following is active) the camera is driven
+    // only by selection and by real coordinate changes.
+    LaunchedEffect(devices, lastKnownMarkers, followDeviceId) {
+        state.overlay.update(devices, lastKnownMarkers, followDeviceId, onDeviceSelected)
     }
 
     LaunchedEffect(selectedDeviceId) {
@@ -148,7 +184,8 @@ private class DeviceMarkersOverlay(private val map: MapView) {
 
     private val markers = mutableMapOf<String, Marker>()
 
-    /** At most one historical (last-known) marker, never an accuracy circle. */
+    /** Historical (last-known) markers for every UNKNOWN device with valid
+     *  coordinates; never an accuracy circle and never part of normal styling. */
     private val historicalMarkers = mutableMapOf<String, Marker>()
     private val accuracyPolygons = mutableMapOf<String, Polygon>()
     private var centered = false
@@ -156,11 +193,20 @@ private class DeviceMarkersOverlay(private val map: MapView) {
     private var staleIds: Set<String> = emptySet()
     private var onSelect: (String) -> Unit = {}
 
+    /** The followed device (set by a device selection); null means the camera is free. */
+    private var followDeviceId: String? = null
+    private val followTracker = CameraFollowTracker()
+
     /** Set when a focus request targets a marker not registered yet; applied as
      *  soon as that marker becomes available, so reveal-then-focus is ordered. */
     private var pendingFocusDeviceId: String? = null
 
-    fun update(devices: List<DeviceMarker>, onSelect: (String) -> Unit) {
+    fun update(
+        devices: List<DeviceMarker>,
+        lastKnownMarkers: List<DeviceMarker>,
+        followDeviceId: String?,
+        onSelect: (String) -> Unit,
+    ) {
         this.onSelect = onSelect
         staleIds = devices
             .filter { it.freshness == PositionFreshness.STALE }
@@ -200,29 +246,13 @@ private class DeviceMarkersOverlay(private val map: MapView) {
                 )
             }
         }
-        reconcileAccuracyCircles(devices)
-        applyCircleSelection()
-        applyPendingFocus()
-        map.invalidate()
-        if (!centered && devices.isNotEmpty()) {
-            centered = true
-            zoomToFit(devices)
-        }
-    }
-
-    /**
-     * Syncs the single historical (last-known) marker. It is deliberately
-     * separate from [update]: it never participates in auto-fit, never gets an
-     * accuracy circle and never affects the STALE styling of normal markers.
-     * At most one is shown; revealing another (or null) removes the previous.
-     */
-    fun updateLastKnown(device: DeviceMarker?, onSelect: (String) -> Unit) {
-        this.onSelect = onSelect
-        val wantedId = device?.deviceId
-        historicalMarkers.keys.filterNot { it == wantedId }.forEach { id ->
+        // Every UNKNOWN device with valid last-known coordinates renders a
+        // historical marker simultaneously; NO_POSITION devices have none.
+        val historicalIds = lastKnownMarkers.map { it.deviceId }.toSet()
+        historicalMarkers.keys.filterNot { it in historicalIds }.forEach { id ->
             map.overlays.remove(historicalMarkers.remove(id))
         }
-        if (device != null) {
+        for (device in lastKnownMarkers) {
             val marker = historicalMarkers[device.deviceId]
             if (marker == null) {
                 Marker(map).apply {
@@ -245,8 +275,48 @@ private class DeviceMarkersOverlay(private val map: MapView) {
                 marker.icon = markerIcon(device.deviceId, selected = false, stale = false, historical = true)
             }
         }
+        reconcileAccuracyCircles(devices)
+        applyCircleSelection()
         applyPendingFocus()
+        // Camera follow: while FOLLOWING(deviceId), animate only when the
+        // selected device's coordinates genuinely changed (never for heartbeats,
+        // presence/freshness-only changes or metadata). The follow target change
+        // seeds the tracker so the selection's own centering is not repeated.
+        if (this.followDeviceId != followDeviceId) {
+            this.followDeviceId = followDeviceId
+            followTracker.seed(currentMarkerFor(followDeviceId, devices, lastKnownMarkers))
+        }
+        val followed = currentMarkerFor(followDeviceId, devices, lastKnownMarkers)
+        if (followed != null) {
+            followTracker.targetFor(followed)?.let { followTarget ->
+                animateFollow(followTarget)
+            }
+        }
         map.invalidate()
+        // The initial auto-fit runs once and only while no device is followed,
+        // so an explicit selection always wins over delayed framing.
+        if (followDeviceId == null && shouldAutoFit(centered, devices.size + lastKnownMarkers.size)) {
+            centered = true
+            zoomToFit(initialCameraTargets(devices, lastKnownMarkers))
+        }
+    }
+
+    private fun currentMarkerFor(
+        deviceId: String?,
+        devices: List<DeviceMarker>,
+        lastKnownMarkers: List<DeviceMarker>,
+    ): DeviceMarker? = deviceId?.let { id ->
+        (devices + lastKnownMarkers).firstOrNull { it.deviceId == id }
+    }
+
+    /** Short, smooth follow animation that preserves the current zoom, bearing
+     *  and tilt. A newer position simply becomes the next target (no queue). */
+    private fun animateFollow(target: DeviceMarker) {
+        map.controller.animateTo(
+            GeoPoint(target.latitude, target.longitude),
+            map.zoomLevelDouble,
+            FOLLOW_ANIMATION_MS,
+        )
     }
 
     /** Highlights the selected marker and emphasizes its accuracy circle; all
@@ -257,6 +327,9 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         selected = deviceId
         for (id in markers.keys) {
             markers[id]?.icon = markerIcon(id, selected = id == deviceId, stale = id in staleIds)
+        }
+        for (id in historicalMarkers.keys) {
+            historicalMarkers[id]?.icon = markerIcon(id, selected = id == deviceId, stale = false, historical = true)
         }
         applyCircleSelection()
         map.invalidate()
@@ -340,6 +413,7 @@ private class DeviceMarkersOverlay(private val map: MapView) {
             pendingFocusDeviceId = deviceId
             return
         }
+        centered = true
         animateTo(marker)
     }
 
@@ -347,6 +421,7 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         val id = pendingFocusDeviceId ?: return
         val marker = markers[id] ?: historicalMarkers[id] ?: return
         pendingFocusDeviceId = null
+        centered = true
         animateTo(marker)
     }
 
@@ -414,6 +489,8 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         const val PAD_DEGREES = 0.01
         const val MIN_FOCUS_ZOOM = 13.0
         const val FOCUS_ANIMATION_MS = 500L
+        /** Follow animation: short and smooth for a moving vehicle. */
+        const val FOLLOW_ANIMATION_MS = 900L
         const val BASE_SIZE = 56
         const val SELECTED_SIZE = 78
         const val BASE_RADIUS = 21f
@@ -481,3 +558,24 @@ internal class DecorativeAccuracyPolygon(map: MapView) : Polygon(map) {
 
     override fun onSingleTapConfirmed(event: MotionEvent, mapView: MapView): Boolean = false
 }
+
+/**
+ * The combined set of every markable position for the initial camera fit:
+ * normal (AVAILABLE/STALE) plus historical (UNKNOWN) markers. A single device
+ * is never double-counted.
+ */
+internal fun initialCameraTargets(
+    devices: List<DeviceMarker>,
+    lastKnownMarkers: List<DeviceMarker>,
+): List<DeviceMarker> = (devices + lastKnownMarkers).distinctBy { it.deviceId }
+
+/**
+ * The initial auto-fit runs exactly once, when the first markers (normal or
+ * historical) appear. Later periodic polls never move the camera again, so the
+ * user's pan/zoom gestures are never overridden.
+ */
+internal fun shouldAutoFit(alreadyCentered: Boolean, targetCount: Int): Boolean =
+    !alreadyCentered && targetCount > 0
+
+/** A drag longer than this is a user pan (px); cancels following. */
+private const val PAN_SLOP_PX = 24f

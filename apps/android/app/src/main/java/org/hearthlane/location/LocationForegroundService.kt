@@ -298,6 +298,9 @@ class LocationForegroundService : Service() {
             ),
         )
         publisher?.networkRegained()
+        // Fan the same already-filtered real transition out to foreground
+        // consumers (the relay connection) without another NetworkCallback.
+        NetworkTransitionMonitor.notify(lastTransport)
     }
 
     /** Maps the active network to a coarse label ("WIFI"/"CELLULAR"/"OTHER")

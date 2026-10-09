@@ -36,12 +36,21 @@ object LocationEventLog {
     const val EVENT_PROVIDER_REGISTERED = "provider-registered"
     const val EVENT_PROVIDER_REGISTRATION_FAILED = "provider-registration-failed"
     const val EVENT_PROVIDER_DISABLED = "provider-disabled"
+    const val EVENT_PROVIDER_ENABLED = "provider-enabled"
+    const val EVENT_PROVIDER_UNREGISTERED = "provider-unregistered"
     const val EVENT_GPS_REQUEST = "gps-request"
     const val EVENT_GPS_RESULT = "gps-result"
     const val EVENT_GPS_TIMEOUT = "gps-timeout"
     const val EVENT_GPS_SKIPPED = "gps-skipped"
     const val EVENT_MODE_CHANGED = "mode-changed"
     const val EVENT_NETWORK_REGAINED = "network-regained"
+
+    // Map-query loop events (Phase 4.5A): lifecycle and per-cycle visibility
+    // for the query/map half of the pipeline (T4-T6). No coordinates.
+    const val EVENT_QUERY_LOOP_START = "query-loop-start"
+    const val EVENT_QUERY_LOOP_STOP = "query-loop-stop"
+    const val EVENT_QUERY_START = "query-start"
+    const val EVENT_QUERY_END = "query-end"
 
     /** Emits [event] through logcat with the shared tag. */
     fun emit(event: LocationEvent) {

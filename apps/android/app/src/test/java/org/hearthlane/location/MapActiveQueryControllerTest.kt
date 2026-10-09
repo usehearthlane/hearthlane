@@ -164,4 +164,122 @@ class MapActiveQueryControllerTest {
 
         assertEquals(1, controller.state.value.updateCount)
     }
+
+    @Test
+    fun `refresh runs an immediate query without waiting for the interval`() = runTest {
+        var counter = 0
+        val controller = MapActiveQueryController(
+            query = {
+                counter++
+                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
+            },
+            intervalMs = { 30_000L },
+            scope = backgroundScope,
+        )
+
+        controller.start()
+        runCurrent()
+        assertEquals(1, counter)
+
+        controller.refresh(MapQueryReason.MANUAL_REFRESH)
+        runCurrent()
+        assertEquals(2, counter)
+        assertEquals(2, controller.state.value.updateCount)
+    }
+
+    @Test
+    fun `refresh near a periodic tick keeps a single loop`() = runTest {
+        var counter = 0
+        val controller = MapActiveQueryController(
+            query = {
+                counter++
+                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
+            },
+            intervalMs = { 1_000L },
+            scope = backgroundScope,
+        )
+
+        controller.start()
+        runCurrent()
+        assertEquals(1, counter)
+
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(2, counter)
+
+        controller.refresh()
+        runCurrent()
+        assertEquals(3, counter)
+
+        // The loop keeps running at its normal cadence: no duplicate loop.
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(4, counter)
+        assertTrue(controller.state.value.running)
+    }
+
+    @Test
+    fun `refresh after stop is a no-op`() = runTest {
+        var counter = 0
+        val controller = MapActiveQueryController(
+            query = {
+                counter++
+                MapQueryResult(MapQueryStatus.OK, devices = listOf(deviceState("d$counter")))
+            },
+            intervalMs = { 1_000L },
+            scope = backgroundScope,
+        )
+
+        controller.start()
+        runCurrent()
+        val afterFirst = counter
+
+        controller.stop()
+        runCurrent()
+        controller.refresh()
+        advanceTimeBy(10_000L)
+        runCurrent()
+
+        assertEquals(afterFirst, counter)
+        assertFalse(controller.state.value.running)
+    }
+
+    @Test
+    fun `periodic polling remains on the configured interval`() = runTest {
+        var counter = 0
+        val controller = MapActiveQueryController(
+            query = {
+                counter++
+                MapQueryResult(MapQueryStatus.OK)
+            },
+            intervalMs = { 30_000L },
+            scope = backgroundScope,
+        )
+
+        controller.start()
+        runCurrent()
+        assertEquals(1, counter)
+
+        advanceTimeBy(29_999L)
+        runCurrent()
+        assertEquals(1, counter)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(2, counter)
+    }
+
+    @Test
+    fun `observed recordedAt age uses the newest known position`() {
+        val devices = listOf(
+            deviceState("a", recordedAt = 90_000L),
+            deviceState("b", recordedAt = 95_000L),
+        )
+        assertEquals(5_000L, newestObservedRecordedAtAgeMs(devices, 100_000L))
+    }
+
+    @Test
+    fun `observed recordedAt age is null without a known position`() {
+        assertEquals(null, newestObservedRecordedAtAgeMs(emptyList(), 100_000L))
+    }
 }

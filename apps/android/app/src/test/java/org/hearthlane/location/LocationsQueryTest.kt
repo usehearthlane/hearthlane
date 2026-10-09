@@ -144,4 +144,58 @@ class LocationsQueryTest {
         assertEquals(MapQueryStatus.ERROR, result.status)
         assertTrue(!result.errorMessage.isNullOrBlank())
     }
+
+    @Test
+    fun `all unknown devices with coordinates project to historical markers simultaneously`() {
+        val minute = 60_000L
+        val now = 1_000_000L
+        val available = knownState("a", PositionFreshness.AVAILABLE, now - 1 * minute)
+        val unknownB = knownState("b", PositionFreshness.UNKNOWN, now - 90 * minute)
+        val unknownC = knownState("c", PositionFreshness.UNKNOWN, now - 120 * minute)
+        val noPosition = DeviceLocationState("d", "D", PositionState.None, null, PresenceFreshness.UNKNOWN)
+
+        // AVAILABLE projects a normal marker and never a historical one.
+        assertTrue(available.toMarker()?.deviceId == "a")
+        assertTrue(available.toLastKnownMarker() == null)
+
+        // Every UNKNOWN device with valid coordinates projects a historical marker.
+        val historical = listOf(unknownB, unknownC).mapNotNull { it.toLastKnownMarker() }
+        assertEquals(listOf("b", "c"), historical.map { it.deviceId })
+        assertTrue(unknownB.toMarker() == null)
+        assertTrue(unknownC.toMarker() == null)
+
+        // NO_POSITION never invents a marker.
+        assertTrue(noPosition.toMarker() == null)
+        assertTrue(noPosition.toLastKnownMarker() == null)
+    }
+
+    @Test
+    fun `mixed available stale and unknown devices render their own marker kinds`() {
+        val minute = 60_000L
+        val now = 1_000_000L
+        val devices = listOf(
+            knownState("a", PositionFreshness.AVAILABLE, now - 1 * minute),
+            knownState("b", PositionFreshness.STALE, now - 20 * minute),
+            knownState("c", PositionFreshness.UNKNOWN, now - 90 * minute),
+            DeviceLocationState("d", "D", PositionState.None, null, PresenceFreshness.UNKNOWN),
+        )
+
+        assertEquals(listOf("a", "b"), devices.mapNotNull { it.toMarker() }.map { it.deviceId })
+        assertEquals(listOf("c"), devices.mapNotNull { it.toLastKnownMarker() }.map { it.deviceId })
+    }
+
+    private fun knownState(deviceId: String, freshness: PositionFreshness, recordedAt: Long) =
+        DeviceLocationState(
+            deviceId = deviceId,
+            label = deviceId,
+            position = PositionState.Known(
+                latitude = -23.0,
+                longitude = -46.0,
+                accuracyMeters = 10f,
+                recordedAtEpochMs = recordedAt,
+                freshness = freshness,
+            ),
+            publishedAtEpochMs = recordedAt,
+            presence = PresenceFreshness.RECENT,
+        )
 }

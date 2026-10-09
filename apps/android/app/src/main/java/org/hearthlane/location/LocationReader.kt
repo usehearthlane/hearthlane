@@ -165,5 +165,6 @@ internal fun Location.toLocationSample(
         ageMs = LocationTime.ageMs(recordedElapsed, nowElapsedNanos),
         acquisitionMs = acquisitionMs,
         fromLastKnown = fromLastKnown,
+        speedMps = runCatching { speed }.getOrDefault(Float.NaN),
     )
 }

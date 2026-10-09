@@ -235,26 +235,55 @@ class LocationDetailFormatTest {
         assertEquals(listOf("d1"), devicesWithAccuracyCircle(devices).map { it.deviceId })
     }
 
-    // ---- Map-location action offered by the details panel ----
+    // ---- Navigation (external app destination) ----
 
     @Test
-    fun `available position offers center`() {
-        assertEquals(DetailLocationAction.CENTER, detailLocationAction(PositionFreshness.AVAILABLE))
+    fun `navigation uri uses the selected coordinates as destination`() {
+        assertEquals(
+            "geo:-23.55052,-46.633308?q=-23.55052,-46.633308",
+            navigationUriString(-23.55052, -46.633308),
+        )
     }
 
     @Test
-    fun `stale position offers center`() {
-        assertEquals(DetailLocationAction.CENTER, detailLocationAction(PositionFreshness.STALE))
+    fun `available coordinates support navigation`() {
+        val detail = buildDeviceDetail(device(freshness = PositionFreshness.AVAILABLE))
+        assertTrue(detail.canNavigate)
+        assertEquals(-23.550520, detail.latitude ?: -1.0, 0.0)
+        assertEquals(-46.633308, detail.longitude ?: -1.0, 0.0)
     }
 
     @Test
-    fun `unknown position offers show last known`() {
-        assertEquals(DetailLocationAction.SHOW_LAST_KNOWN, detailLocationAction(PositionFreshness.UNKNOWN))
+    fun `stale coordinates support navigation`() {
+        val detail = buildDeviceDetail(device(freshness = PositionFreshness.STALE))
+        assertTrue(detail.canNavigate)
     }
 
     @Test
-    fun `no position offers no map-location action`() {
-        assertEquals(DetailLocationAction.NONE, detailLocationAction(null))
+    fun `unknown historical coordinates support navigation`() {
+        val detail = buildDeviceDetail(device(freshness = PositionFreshness.UNKNOWN))
+        assertTrue(detail.canNavigate)
+    }
+
+    @Test
+    fun `no-position device does not support navigation`() {
+        val detail = buildDeviceDetail(noPosition(presence = PresenceFreshness.RECENT))
+        assertFalse(detail.canNavigate)
+        assertNull(detail.latitude)
+        assertNull(detail.longitude)
+    }
+
+    @Test
+    fun `invalid coordinates are rejected for navigation`() {
+        assertFalse(isValidNavigationLatitude(Double.NaN))
+        assertFalse(isValidNavigationLatitude(null))
+        assertFalse(isValidNavigationLatitude(91.0))
+        assertFalse(isValidNavigationLatitude(-91.0))
+        assertFalse(isValidNavigationLongitude(Double.NaN))
+        assertFalse(isValidNavigationLongitude(null))
+        assertFalse(isValidNavigationLongitude(181.0))
+        assertTrue(isValidNavigationLatitude(0.0))
+        assertTrue(isValidNavigationLongitude(-180.0))
     }
 
     @Test

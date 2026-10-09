@@ -105,12 +105,12 @@
     <!-- Locations (family-facing) -->
     <string name="locations_title">Localizações</string>
     <string name="locations_connecting">Conectando…</string>
+    <string name="locations_refreshing">Atualizando…</string>
+    <string name="locations_showing_last_known">Mostrando últimas posições conhecidas</string>
     <string name="locations_empty">Nenhuma localização disponível ainda.</string>
     <string name="locations_error">Não foi possível carregar as localizações.</string>
     <string name="locations_connection_error">Não foi possível acessar o servidor.</string>
     <string name="locations_never_shared">Nenhuma localização compartilhada ainda</string>
-    <string name="locations_no_recent_location">Nenhuma localização recente disponível</string>
-    <string name="locations_last_known_hint">Selecione um dispositivo para ver a última localização conhecida.</string>
     <string name="locations_updated_at">Atualizado %1$s</string>
     <string name="locations_just_now">agora mesmo</string>
     <string name="locations_minutes_ago">há %1$d min</string>
@@ -137,8 +137,8 @@
     <string name="locations_coordinates_label">Localização</string>
     <string name="locations_accuracy_unavailable">Indisponível</string>
     <string name="locations_copy_location">Copiar localização</string>
-    <string name="locations_center">Centralizar</string>
-    <string name="locations_show_last_known">Mostrar última localização</string>
+    <string name="locations_navigate">Navegar</string>
+    <string name="locations_navigate_unavailable">Nenhum aplicativo de navegação disponível</string>
     <string name="locations_copied">Localização copiada</string>
     <string name="locations_no_location">Nenhuma localização disponível</string>
 

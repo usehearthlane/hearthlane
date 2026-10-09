@@ -2,14 +2,20 @@ package org.hearthlane.controller
 
 import org.hearthlane.core.relay.RelayConnection
 import org.hearthlane.core.relay.RelayTransportKind
+import org.hearthlane.location.NetworkTransition
 import org.hearthlane.settings.AppSettings
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -44,6 +50,7 @@ class RelayConnectionControllerTest {
     }
 
     private suspend fun TestScope.createController(
+        networkTransitions: Flow<NetworkTransition> = MutableSharedFlow(),
         connector: suspend (baseUrl: String) -> RelayConnection,
     ): RelayConnectionController {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -53,6 +60,7 @@ class RelayConnectionControllerTest {
             scope = this,
             connector = connector,
             ioDispatcher = dispatcher,
+            networkTransitions = networkTransitions,
         )
     }
 
@@ -170,6 +178,104 @@ class RelayConnectionControllerTest {
         assertNull("the shared connection state must be cleared after a reset", controller.connection.value)
         assertNull("the probed transport must be cleared after a reset", controller.lastProbedTransport.value)
         assertNull("the recorded error must be cleared after a reset", controller.lastError.value)
+    }
+
+    @Test
+    fun `a real network transition triggers a relay reconciliation probe`() = runTest {
+        val transitions = MutableSharedFlow<NetworkTransition>(extraBufferCapacity = 8)
+        var calls = 0
+        val controller = createController(networkTransitions = transitions) { _ ->
+            calls++
+            RelayConnection.Connected(RelayTransportKind.TAILSCALE)
+        }
+
+        controller.start()
+        runCurrent()
+        transitions.tryEmit(NetworkTransition("CELLULAR"))
+        advanceUntilIdle()
+
+        assertEquals(1, calls)
+        assertEquals(RelayProbeReason.NETWORK_RECOVERY, controller.lastProbeDiagnostic.value?.reason)
+        controller.stop()
+    }
+
+    @Test
+    fun `duplicate transition while a probe is in flight does not probe again`() = runTest {
+        val transitions = MutableSharedFlow<NetworkTransition>(extraBufferCapacity = 8)
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val controller = createController(networkTransitions = transitions) { _ ->
+            calls++
+            gate.await()
+            RelayConnection.Connected(RelayTransportKind.TAILSCALE)
+        }
+
+        controller.start()
+        runCurrent()
+        transitions.tryEmit(NetworkTransition("CELLULAR"))
+        runCurrent()
+        transitions.tryEmit(NetworkTransition("WIFI"))
+        runCurrent()
+
+        assertEquals(1, calls)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        controller.stop()
+    }
+
+    @Test
+    fun `manual refresh while a probe is in flight does not duplicate the probe`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val controller = createController { _ ->
+            calls++
+            gate.await()
+            RelayConnection.Connected(RelayTransportKind.LOCAL)
+        }
+
+        controller.probe(RelayProbeReason.SCREEN_ENTRY)
+        runCurrent()
+        controller.probe(RelayProbeReason.MANUAL_REFRESH)
+        runCurrent()
+
+        assertEquals(1, calls)
+        gate.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `connecting is exposed while a probe is in flight and cleared after`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val controller = createController { _ ->
+            gate.await()
+            RelayConnection.Connected(RelayTransportKind.LOCAL)
+        }
+
+        controller.probe(RelayProbeReason.MANUAL_REFRESH)
+        assertTrue("connecting must be true as soon as the probe starts", controller.connecting.value)
+        runCurrent()
+        assertTrue(controller.connecting.value)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse("connecting must clear when the probe completes", controller.connecting.value)
+    }
+
+    @Test
+    fun `a failed probe records a diagnostic and clears the selected transport`() = runTest {
+        val controller = createController { _ ->
+            RelayConnection.Failed(error = "unreachable")
+        }
+
+        controller.probe(RelayProbeReason.MANUAL_REFRESH)
+        advanceUntilIdle()
+
+        val diagnostic = controller.lastProbeDiagnostic.value
+        assertNotNull(diagnostic)
+        assertFalse(diagnostic!!.success)
+        assertNull(diagnostic.selectedTransport)
+        assertTrue(controller.connection.value is RelayConnection.Failed)
+        assertNull(controller.lastProbedTransport.value)
     }
 
     private fun assertFalseValue(value: Boolean) {

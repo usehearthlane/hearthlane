@@ -53,6 +53,7 @@ class LocationDiagnosticsTest {
         relay: RelayConnection? = RelayConnection.Connected(RelayTransportKind.LOCAL),
         deviceId: String = "hearthlane-ab12cd34",
         nickname: String = "Meu celular",
+        nowElapsedRealtimeMs: Long = 300_000L,
     ): LocationDiagnosticsSnapshot = buildLocationDiagnosticsSnapshot(
         sharingEnabled = sharing,
         permissions = LocationPermissionSnapshot(foregroundGranted, backgroundGranted, locationEnabled),
@@ -85,6 +86,7 @@ class LocationDiagnosticsTest {
         minPublishIntervalMs = 30_000L,
         distanceThresholdMeters = 100.0,
         presenceIntervalMs = 15 * 60_000L,
+        nowElapsedRealtimeMs = nowElapsedRealtimeMs,
     )
 
     @Test
@@ -411,6 +413,32 @@ class LocationDiagnosticsTest {
         assertEquals("500 ms", durationLabel(500L))
         assertEquals("4.2 s", durationLabel(4_200L))
         assertEquals("1.0 s", durationLabel(1_000L))
+    }
+
+    @Test
+    fun `acquisition callback health is reported`() {
+        val acquisition = AcquisitionDiagnosticsMonitor.State(
+            running = true,
+            lastNetworkCallbackAtMs = 60_000L,
+            lastGpsCallbackAtMs = 90_000L,
+            networkCallbackCount = 12,
+            passiveCallbackCount = 0,
+            gpsCallbackCount = 3,
+            providerEnabled = mapOf("network" to true, "gps" to false),
+        )
+        val result = snapshot(
+            acquisition = acquisition,
+            nowElapsedRealtimeMs = 120_000L,
+        )
+
+        assertEquals("Yes", result.acquisitionActive)
+        assertEquals(12, result.networkCallbacks)
+        assertEquals(3, result.gpsCallbacks)
+        assertEquals(0, result.passiveCallbacks)
+        assertEquals("1 min", result.lastNetworkCallbackAge)
+        assertEquals("30 sec", result.lastGpsCallbackAge)
+        assertNull(result.lastPassiveCallbackAge)
+        assertEquals("gps=off,network=on", result.providerAvailability)
     }
 
     @Test

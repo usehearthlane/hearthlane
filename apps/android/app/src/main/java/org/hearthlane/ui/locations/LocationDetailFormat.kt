@@ -98,7 +98,18 @@ data class DeviceDetailUiState(
     val coordinates: String?,
     val canCopy: Boolean,
     val showAccuracyCircle: Boolean,
-)
+    /** Raw last-known coordinates, for the external navigation destination. */
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+) {
+    /**
+     * Whether the selected device has valid coordinates that a navigation app
+     * can open (finite and within the geographic ranges). A NO_POSITION device
+     * with null coordinates never offers navigation.
+     */
+    val canNavigate: Boolean
+        get() = isValidNavigationLatitude(latitude) && isValidNavigationLongitude(longitude)
+}
 
 /** Derives the detail state from a device's position/presence dimensions. */
 fun buildDeviceDetail(device: DeviceLocationState): DeviceDetailUiState {
@@ -114,23 +125,26 @@ fun buildDeviceDetail(device: DeviceLocationState): DeviceDetailUiState {
         showAccuracyCircle = known != null &&
             known.freshness != PositionFreshness.UNKNOWN &&
             shouldShowAccuracyCircle(known.accuracyMeters),
+        latitude = known?.latitude,
+        longitude = known?.longitude,
     )
 }
 
-/**
- * The map-location action offered for the selected device, derived from its
- * position freshness. A normal marker (AVAILABLE/STALE) can be centered; an
- * UNKNOWN last-known can only be revealed explicitly; NO_POSITION offers no
- * map-location action at all (never a visible button that does nothing).
- */
-enum class DetailLocationAction { CENTER, SHOW_LAST_KNOWN, NONE }
+/** A finite value within a valid latitude range. */
+fun isValidNavigationLatitude(value: Double?): Boolean =
+    value != null && value.isFinite() && value in -90.0..90.0
 
-fun detailLocationAction(positionFreshness: PositionFreshness?): DetailLocationAction =
-    when (positionFreshness) {
-        PositionFreshness.AVAILABLE, PositionFreshness.STALE -> DetailLocationAction.CENTER
-        PositionFreshness.UNKNOWN -> DetailLocationAction.SHOW_LAST_KNOWN
-        null -> DetailLocationAction.NONE
-    }
+/** A finite value within a valid longitude range. */
+fun isValidNavigationLongitude(value: Double?): Boolean =
+    value != null && value.isFinite() && value in -180.0..180.0
+
+/**
+ * The `geo:` destination URI opened by the native navigation chooser. The
+ * `?q=` parameter carries the same coordinates so Map/Waze-style apps treat it
+ * as a destination rather than a bare point. Never logged.
+ */
+fun navigationUriString(latitude: Double, longitude: Double): String =
+    "geo:$latitude,$longitude?q=$latitude,$longitude"
 
 /**
  * The message to overlay on the map when nothing is plotted normally. The
@@ -146,21 +160,19 @@ enum class LocationsMapMessage {
 }
 
 /**
- * Normal markers always win. A revealed historical marker suppresses the
- * overlay entirely so it is never obscured or contradicted. Otherwise a device
- * list with only UNKNOWN last-known positions gets its own truthful message,
- * and a device list with no usable position at all keeps the "never shared"
- * wording.
+ * Normal markers always win. A device list whose only positions are UNKNOWN
+ * last-known positions still classifies as [LAST_KNOWN_ONLY] — the presenter
+ * shows a compact "historical positions" indication there instead of a
+ * full-screen empty-map message. A list with no usable position at all keeps
+ * the truthful "never shared" wording.
  */
 fun locationsMapMessage(
     deviceCount: Int,
     normalMarkerCount: Int,
     lastKnownCount: Int,
-    historicalRevealed: Boolean,
 ): LocationsMapMessage = when {
     normalMarkerCount > 0 -> LocationsMapMessage.NONE
     deviceCount == 0 -> LocationsMapMessage.NO_DEVICES
-    historicalRevealed -> LocationsMapMessage.NONE
     lastKnownCount > 0 -> LocationsMapMessage.LAST_KNOWN_ONLY
     else -> LocationsMapMessage.NO_POSITION
 }

@@ -184,6 +184,9 @@ internal class BackgroundLocationPublisher(
                     "accuracyMeters" to sample.accuracyMeters,
                     "ageMs" to sample.ageMs,
                     "hasAccuracy" to sample.hasAccuracy,
+                    // Movement evidence at fix time (sanitized, never a coordinate).
+                    "speedMps" to sample.speedMps,
+                    "hasSpeed" to sample.hasSpeed,
                 ),
             ),
         )

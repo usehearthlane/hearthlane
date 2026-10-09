@@ -1,5 +1,6 @@
 package org.hearthlane.diagnostics
 
+import android.os.SystemClock
 import org.hearthlane.core.relay.RelayConnection
 import org.hearthlane.location.AcquisitionDiagnosticsMonitor
 import org.hearthlane.location.LocationDiagnosticsMonitor
@@ -55,6 +56,16 @@ data class LocationDiagnosticsSnapshot(
     val lastGpsResult: String? = null,
     val gpsRequests: Int = 0,
     val gpsFailures: Int = 0,
+    // Phase 4.5C acquisition callback health.
+    val acquisitionActive: String = "No",
+    val networkCallbacks: Int = 0,
+    val passiveCallbacks: Int = 0,
+    val gpsCallbacks: Int = 0,
+    val lastNetworkCallbackAge: String? = null,
+    val lastPassiveCallbackAge: String? = null,
+    val lastGpsCallbackAge: String? = null,
+    val providerAvailability: String = "n/a",
+    val providerRegistrationFailures: String = "none",
     val tsnetState: String = "Stopped",
     val tsnetStarts: Int = 0,
     val tsnetStops: Int = 0,
@@ -88,6 +99,7 @@ fun buildLocationDiagnosticsSnapshot(
     minPublishIntervalMs: Long = LocationPolicy.MIN_PUBLISH_INTERVAL_MS,
     distanceThresholdMeters: Double = LocationPolicy.DISTANCE_THRESHOLD_METERS,
     presenceIntervalMs: Long = LocationPolicy.PRESENCE_INTERVAL_MS,
+    nowElapsedRealtimeMs: Long = SystemClock.elapsedRealtime(),
 ): LocationDiagnosticsSnapshot = LocationDiagnosticsSnapshot(
     sharingEnabled = yesNo(sharingEnabled),
     foregroundPermission = if (permissions.foregroundGranted) "Granted" else "Denied",
@@ -131,6 +143,16 @@ fun buildLocationDiagnosticsSnapshot(
     lastGpsResult = acquisition.lastGpsResult,
     gpsRequests = acquisition.gpsRequestCount,
     gpsFailures = acquisition.gpsFailureCount,
+    acquisitionActive = yesNo(acquisition.running),
+    networkCallbacks = acquisition.networkCallbackCount,
+    passiveCallbacks = acquisition.passiveCallbackCount,
+    gpsCallbacks = acquisition.gpsCallbackCount,
+    lastNetworkCallbackAge = callbackAge(acquisition.lastNetworkCallbackAtMs, nowElapsedRealtimeMs),
+    lastPassiveCallbackAge = callbackAge(acquisition.lastPassiveCallbackAtMs, nowElapsedRealtimeMs),
+    lastGpsCallbackAge = callbackAge(acquisition.lastGpsCallbackAtMs, nowElapsedRealtimeMs),
+    providerAvailability = providerAvailabilityLabel(acquisition.providerEnabled),
+    providerRegistrationFailures =
+        acquisition.registrationFailures.joinToString(",").ifBlank { "none" },
     tsnetState = if (tsnet.currentRunning) "Running" else "Stopped",
     tsnetStarts = tsnet.startCount,
     tsnetStops = tsnet.stopCount,
@@ -166,6 +188,17 @@ private fun intervalLabel(ms: Long): String = when {
     ms % 60_000L == 0L -> "${ms / 60_000L} min"
     else -> "${ms / 1_000L} sec"
 }
+
+/** Age since the last provider callback, or null when none was ever observed. */
+private fun callbackAge(lastCallbackAtMs: Long?, nowElapsedRealtimeMs: Long): String? =
+    lastCallbackAtMs?.let { intervalLabel((nowElapsedRealtimeMs - it).coerceAtLeast(0L)) }
+
+/** "network=on,passive=on,gps=on" (sorted), or "n/a" when never observed. */
+private fun providerAvailabilityLabel(enabled: Map<String, Boolean>): String =
+    enabled.entries
+        .sortedBy { it.key }
+        .joinToString(",") { (provider, on) -> "$provider=${if (on) "on" else "off"}" }
+        .ifBlank { "n/a" }
 
 /**
  * Developer-oriented publish-decision label ("PUBLISH MOVEMENT"), or null when

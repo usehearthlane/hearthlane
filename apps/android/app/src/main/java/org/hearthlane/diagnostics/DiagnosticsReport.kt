@@ -69,6 +69,16 @@ object DiagnosticsReport {
             appendLine("Movement threshold: ${location.movementThresholdLabel}")
             appendLine("Presence interval: ${location.presenceIntervalLabel}")
             appendLine("Acquisition providers: ${location.acquisitionProviders}")
+            appendLine("Acquisition active: ${location.acquisitionActive}")
+            appendLine("Provider availability: ${location.providerAvailability}")
+            appendLine("Provider registration failures: ${location.providerRegistrationFailures}")
+            appendLine(
+                "Provider callbacks: network ${location.networkCallbacks}, " +
+                    "passive ${location.passiveCallbacks}, gps ${location.gpsCallbacks}",
+            )
+            appendLine("Last NETWORK callback: ${location.lastNetworkCallbackAge ?: "Never"}")
+            appendLine("Last PASSIVE callback: ${location.lastPassiveCallbackAge ?: "Never"}")
+            appendLine("Last GPS callback: ${location.lastGpsCallbackAge ?: "Never"}")
             appendLine("GPS in flight: ${location.gpsInFlight}")
             appendLine("Last GPS request: ${location.lastGpsRequest ?: "Never"}")
             appendLine("Last GPS result: ${location.lastGpsResult ?: "n/a"}")

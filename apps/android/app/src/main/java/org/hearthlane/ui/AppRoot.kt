@@ -177,6 +177,7 @@ fun AppRoot(
             startConsumers = {
                 controller.start()
                 controller.connect(restartPlayback = false)
+                relayController.start()
                 relayController.probe()
             },
             stopConsumers = {

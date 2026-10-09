@@ -1,5 +1,7 @@
 package org.hearthlane.ui.locations
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -54,8 +57,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.hearthlane.R
 import org.hearthlane.controller.RelayConnectionController
+import org.hearthlane.controller.RelayProbeReason
 import org.hearthlane.core.relay.PositionFreshness
 import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.core.relay.RelayConnection
@@ -66,6 +73,7 @@ import org.hearthlane.location.LocationsUiController
 import org.hearthlane.location.MapActiveQueryController
 import org.hearthlane.location.PositionState
 import org.hearthlane.location.PublisherMode
+import org.hearthlane.location.QueryRefreshBridge
 import org.hearthlane.location.MapQueryStatus
 import org.hearthlane.location.hasCachedPosition
 import org.hearthlane.location.resolvedAt
@@ -112,13 +120,25 @@ fun LocationsScreen(
         )
     }
 
+    // Successful relay probes (screen entry, manual Refresh, automatic network
+    // recovery) request an immediate query independently of the UI-level
+    // `connected` boolean. A failed probe requests nothing, so the cached map
+    // and its stale/unreachable state are preserved.
+    val refreshBridge = remember(relayController, queryController) {
+        QueryRefreshBridge(
+            probeOutcomes = relayController.probeOutcomes,
+            refreshQuery = queryController::refresh,
+            scope = scope,
+        )
+    }
+
     // Selection state shared by the selector and the map markers.
     val selectionController = remember { LocationsUiController(scope) }
 
     val result by queryController.state.collectAsState()
     val selectedDeviceId by selectionController.selectedDeviceId.collectAsState()
     val detailsVisible by selectionController.detailsVisible.collectAsState()
-    val revealedLastKnownDeviceId by selectionController.revealedLastKnownDeviceId.collectAsState()
+    val followDeviceId by selectionController.followDeviceId.collectAsState()
     val focusRequest by selectionController.focusRequests.collectAsState()
     val connection by relayController.connection.collectAsState()
     val connecting by relayController.connecting.collectAsState()
@@ -134,41 +154,72 @@ fun LocationsScreen(
         selectionController.hideDetails()
     }
 
-    // Probe on entry; a retry from the error state probes again.
-    LaunchedEffect(Unit) { relayController.probe() }
-
-    val connected = connection is RelayConnection.Connected
-    // Poll only while the relay is reachable; stop on exit or disconnect.
-    DisposableEffect(connected) {
-        if (connected) queryController.start() else queryController.stop()
-        onDispose { queryController.stop() }
+    // The Locations "active" contract follows the STARTED Android lifecycle, not
+    // just composition disposal: pressing Home stops the activity but keeps the
+    // composition alive, so an onDispose-only effect would leave the query loop
+    // running and the foreground service stuck in MAP_ACTIVE. ON_START -> active
+    // (query loop + MAP_ACTIVE); ON_STOP / disposal -> inactive (query loop
+    // stopped + BACKGROUND). Location sharing is never stopped here: only the
+    // cadence mode changes, so background acquisition/publishing continues.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val sharing = rememberUpdatedState(sharingActive)
+    val activeSession = remember(queryController, refreshBridge) {
+        LocationsActiveSession(
+            onActive = {
+                queryController.start()
+                refreshBridge.start()
+                if (sharing.value) {
+                    ContextCompat.startForegroundService(
+                        context,
+                        LocationForegroundService.intent(context, PublisherMode.MAP_ACTIVE),
+                    )
+                }
+            },
+            onInactive = {
+                refreshBridge.stop()
+                queryController.stop()
+                if (sharing.value) {
+                    ContextCompat.startForegroundService(
+                        context,
+                        LocationForegroundService.intent(context, PublisherMode.BACKGROUND),
+                    )
+                }
+            },
+        )
+    }
+    DisposableEffect(lifecycleOwner, activeSession) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> activeSession.setActive(true)
+                Lifecycle.Event.ON_STOP -> activeSession.setActive(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        // Sync with the state at composition time; the observer only sees changes.
+        activeSession.setActive(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            activeSession.setActive(false)
+        }
     }
 
+    // Probe on entry; manual Refresh probes again and refreshes on success.
+    LaunchedEffect(Unit) { relayController.probe(RelayProbeReason.SCREEN_ENTRY) }
+
+    val connected = connection is RelayConnection.Connected
     // Re-sync the local nickname once the relay becomes reachable (best-effort
     // "sync later" after a first-run Setup that had no relay yet).
     LaunchedEffect(connected) {
         if (connected) syncLocalNickname()
     }
 
-    // Map-active cadence: while the screen is open ask for faster updates and
-    // restore the background cadence when it closes. Only when sharing is fully
-    // active (permissions + location switch + the foreground service running).
-    DisposableEffect(Unit) {
-        val activeCadence = sharingActive
-        if (activeCadence) {
-            ContextCompat.startForegroundService(
-                context,
-                LocationForegroundService.intent(context, PublisherMode.MAP_ACTIVE),
-            )
-        }
-        onDispose {
-            if (activeCadence) {
-                ContextCompat.startForegroundService(
-                    context,
-                    LocationForegroundService.intent(context, PublisherMode.BACKGROUND),
-                )
-            }
-        }
+    // Manual Refresh: probe the relay; the refresh bridge fires the immediate
+    // query when the probe succeeds. A failed probe keeps the cached map.
+    val onManualRefresh: () -> Unit = {
+        relayController.probe(RelayProbeReason.MANUAL_REFRESH)
     }
 
     Scaffold(
@@ -192,34 +243,33 @@ fun LocationsScreen(
         // query result, so this is pure and never touches the relay.
         val agedDevices = remember(devices, nowMs) { devices.map { it.resolvedAt(nowMs) } }
         val mapMarkers = agedDevices.mapNotNull { it.toMarker() }
-        // Historical (last-known) projections exist only for UNKNOWN positions
-        // and are never merged into mapMarkers, so normal markers, accuracy
-        // circles, stale styling and auto-fit stay untouched.
+        // Historical (last-known) projections exist for every UNKNOWN position
+        // with valid coordinates and are rendered simultaneously and separately
+        // from mapMarkers, so normal markers, accuracy circles, stale styling
+        // and the initial auto-fit stay untouched.
         val lastKnownMarkers = agedDevices.mapNotNull { it.toLastKnownMarker() }
-        val lastKnownMarker = revealedLastKnownDeviceId?.let { revealed ->
-            lastKnownMarkers.firstOrNull { it.deviceId == revealed }
-        }
         // Cached last-known data still counts as data for the connectivity
         // banner: UNKNOWN is not "nothing was loaded".
         val hasCachedData = hasCachedPosition(agedDevices)
+        val showHistoricalHint = mapMarkers.isEmpty() && lastKnownMarkers.isNotEmpty()
         val emptyMessage = locationsMapMessage(
             deviceCount = agedDevices.size,
             normalMarkerCount = mapMarkers.size,
             lastKnownCount = lastKnownMarkers.size,
-            historicalRevealed = lastKnownMarker != null,
         )
         val relayUnreachable =
-            connection is RelayConnection.Failed || result.status == MapQueryStatus.RELAY_UNREACHABLE
+            connection is RelayConnection.Failed ||
+                (result.status == MapQueryStatus.RELAY_UNREACHABLE && !connecting)
         val queryFailed = result.status == MapQueryStatus.ERROR
-        val showConnectionSpinner =
-            result.status == null && (connecting || !connected) && !relayUnreachable
+        // A relay probe (screen entry, manual Refresh or network recovery) is a
+        // visible refresh. With cached data the progress stays in the compact
+        // banner; without data the center message owns it.
+        val refreshing = connecting
+        val showCenterProgress = agedDevices.isEmpty() && refreshing
 
-        // Drop the selection when the selected device disappears from the result,
-        // and drop a historical reveal that is no longer reveal-able (device gone
-        // or its freshness upgraded to STALE/AVAILABLE).
+        // Drop the selection when the selected device disappears from the result.
         LaunchedEffect(agedDevices) {
             selectionController.onMarkersChanged(agedDevices.map { it.deviceId }.toSet())
-            selectionController.reconcileLastKnown(lastKnownMarkers.map { it.deviceId }.toSet())
         }
 
         Column(
@@ -235,11 +285,10 @@ fun LocationsScreen(
             val positionText = selectedDevice?.let { devicePositionText(it, nowMs) }
             val presenceText = selectedDevice?.let { devicePresenceText(it, nowMs) }
             StatusBanner(
-                connecting = showConnectionSpinner,
-                queryFailed = queryFailed,
-                unreachable = relayUnreachable,
+                refreshing = refreshing && agedDevices.isNotEmpty(),
+                showError = !refreshing && (queryFailed || relayUnreachable) && agedDevices.isNotEmpty(),
                 hasData = hasCachedData,
-                onRetry = { relayController.probe() },
+                onRetry = onManualRefresh,
             )
 
             // The map fills the remaining space; the selector floats above it in
@@ -247,18 +296,20 @@ fun LocationsScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 LocationsMap(
                     devices = mapMarkers,
-                    lastKnownMarker = lastKnownMarker,
+                    lastKnownMarkers = lastKnownMarkers,
                     selectedDeviceId = selectedDeviceId,
+                    followDeviceId = followDeviceId,
                     focusRequest = focusRequest,
                     onDeviceSelected = { deviceId ->
                         selectionController.selectDevice(deviceId, hasCoordinates = true)
                     },
                     onMapEmptyTap = { selectionController.hideDetails() },
+                    onUserCameraDrag = { selectionController.cancelFollowing() },
                     modifier = Modifier.fillMaxSize(),
                 )
 
                 when {
-                    agedDevices.isEmpty() && showConnectionSpinner ->
+                    showCenterProgress ->
                         CenterMessage(
                             showProgress = true,
                             message = stringResource(R.string.locations_connecting),
@@ -266,12 +317,12 @@ fun LocationsScreen(
                     agedDevices.isEmpty() && relayUnreachable ->
                         CenterMessage(
                             message = stringResource(R.string.locations_connection_error),
-                            onRetry = { relayController.probe() },
+                            onRetry = onManualRefresh,
                         )
                     agedDevices.isEmpty() && queryFailed ->
                         CenterMessage(
                             message = stringResource(R.string.locations_error),
-                            onRetry = { relayController.probe() },
+                            onRetry = onManualRefresh,
                         )
                     result.status == MapQueryStatus.OK -> when (emptyMessage) {
                         // No devices at all, or devices that never supplied a
@@ -282,15 +333,32 @@ fun LocationsScreen(
                             message = stringResource(R.string.locations_empty),
                             subtitle = stringResource(R.string.locations_never_shared),
                         )
-                        // Only UNKNOWN last-known positions exist: a location
-                        // WAS shared, so never say otherwise.
-                        LocationsMapMessage.LAST_KNOWN_ONLY -> CenterMessage(
-                            message = stringResource(R.string.locations_no_recent_location),
-                            subtitle = stringResource(R.string.locations_last_known_hint),
-                        )
-                        // Normal markers (or a revealed historical marker) are
-                        // on the map: no overlay.
+                        // Only UNKNOWN last-known markers are plotted: no
+                        // full-screen message (the map is not empty); the
+                        // compact historical hint below communicates it.
+                        LocationsMapMessage.LAST_KNOWN_ONLY -> Unit
                         LocationsMapMessage.NONE -> Unit
+                    }
+                }
+
+                // Compact, localized indication when every plotted position is a
+                // historical (UNKNOWN) last-known marker, instead of a full-screen
+                // empty-map message.
+                if (showHistoricalHint && result.status == MapQueryStatus.OK) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 64.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shadowElevation = 3.dp,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.locations_showing_last_known),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
                 }
 
@@ -301,7 +369,8 @@ fun LocationsScreen(
                         onSelect = { deviceId ->
                             selectionController.selectDevice(
                                 deviceId,
-                                hasCoordinates = mapMarkers.any { it.deviceId == deviceId },
+                                hasCoordinates = mapMarkers.any { it.deviceId == deviceId } ||
+                                    lastKnownMarkers.any { it.deviceId == deviceId },
                             )
                         },
                         modifier = Modifier
@@ -318,6 +387,8 @@ fun LocationsScreen(
                 if (detailsVisible && selectedDevice != null) {
                     val detail = remember(selectedDevice) { buildDeviceDetail(selectedDevice) }
                     val copiedMessage = stringResource(R.string.locations_copied)
+                    val navigateLabel = stringResource(R.string.locations_navigate)
+                    val navigateUnavailable = stringResource(R.string.locations_navigate_unavailable)
                     DeviceDetailSheet(
                         detail = detail,
                         positionText = positionText,
@@ -330,14 +401,23 @@ fun LocationsScreen(
                                 }
                             }
                         },
-                        onCenter = {
-                            selectionController.selectDevice(
-                                detail.deviceId,
-                                hasCoordinates = mapMarkers.any { it.deviceId == detail.deviceId },
-                            )
-                        },
-                        onShowLastKnown = {
-                            selectionController.revealLastKnown(detail.deviceId)
+                        onNavigate = {
+                            val lat = detail.latitude
+                            val lon = detail.longitude
+                            if (lat != null && lon != null) {
+                                val uri = Uri.parse(navigationUriString(lat, lon))
+                                val intent = Intent(Intent.ACTION_VIEW, uri)
+                                // The native Android chooser lets the user pick the
+                                // navigation app; nothing is launched automatically.
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(intent, navigateLabel),
+                                    )
+                                }.onFailure {
+                                    // No compatible app / ActivityNotFoundException.
+                                    scope.launch { snackbarHostState.showSnackbar(navigateUnavailable) }
+                                }
+                            }
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -352,15 +432,17 @@ fun LocationsScreen(
 
 /**
  * Single status strip above the map, shown only for transient states
- * (connecting, query failure, unreachable). Relay connectivity is an
+ * (refreshing, query failure, unreachable). Relay connectivity is an
  * independent dimension from position/presence freshness: the local aging of
  * the last snapshot keeps running while the banner reports the sync problem.
+ *
+ * While [refreshing] the strip shows progress and hides the Retry action, so a
+ * refresh can never look like a dead button and duplicate taps are suppressed.
  */
 @Composable
 private fun StatusBanner(
-    connecting: Boolean,
-    queryFailed: Boolean,
-    unreachable: Boolean,
+    refreshing: Boolean,
+    showError: Boolean,
     hasData: Boolean,
     onRetry: () -> Unit,
 ) {
@@ -372,19 +454,19 @@ private fun StatusBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {
-            connecting -> {
+            refreshing -> {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
                 )
                 Text(
-                    text = stringResource(R.string.locations_connecting),
+                    text = stringResource(R.string.locations_refreshing),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
             }
-            queryFailed || unreachable -> {
+            showError -> {
                 Text(
                     // When a last snapshot is still shown, say explicitly that
                     // it is not syncing instead of a bare "could not load".
@@ -543,8 +625,9 @@ private fun DeviceChip(
 
 /**
  * Compact detail sheet for the selected device, floating at the bottom over the
- * map. Shows nickname, freshness, precision and the coordinate pair with two
- * actions. The map stays visible and dominant; there is no scrim or navigation.
+ * map. Shows nickname, freshness, precision, the coordinate pair and two
+ * actions: copy and navigate (only when valid coordinates exist). The map stays
+ * visible and dominant; there is no scrim or navigation.
  */
 @Composable
 private fun DeviceDetailSheet(
@@ -552,8 +635,7 @@ private fun DeviceDetailSheet(
     positionText: String?,
     presenceText: String?,
     onCopy: () -> Unit,
-    onCenter: () -> Unit,
-    onShowLastKnown: () -> Unit,
+    onNavigate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val statusLabel = if (detail.positionFreshness == PositionFreshness.STALE) {
@@ -561,7 +643,6 @@ private fun DeviceDetailSheet(
     } else {
         null
     }
-    val locationAction = detailLocationAction(detail.positionFreshness)
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -619,17 +700,13 @@ private fun DeviceDetailSheet(
                 TextButton(onClick = onCopy, enabled = detail.canCopy) {
                     Text(stringResource(R.string.locations_copy_location))
                 }
-                // No visible button that performs no action: a normal marker is
-                // centered, an UNKNOWN last-known is revealed explicitly, and a
-                // device with no position offers no map-location action.
-                when (locationAction) {
-                    DetailLocationAction.CENTER -> TextButton(onClick = onCenter) {
-                        Text(stringResource(R.string.locations_center))
+                // Navigate opens the selected device's last recorded coordinates
+                // through Android's native application chooser; present only for
+                // valid coordinates (AVAILABLE, STALE or UNKNOWN last-known).
+                if (detail.canNavigate) {
+                    TextButton(onClick = onNavigate) {
+                        Text(stringResource(R.string.locations_navigate))
                     }
-                    DetailLocationAction.SHOW_LAST_KNOWN -> TextButton(onClick = onShowLastKnown) {
-                        Text(stringResource(R.string.locations_show_last_known))
-                    }
-                    DetailLocationAction.NONE -> Unit
                 }
             }
         }
