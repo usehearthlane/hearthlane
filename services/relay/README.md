@@ -179,6 +179,7 @@ Regras:
 - `GET /devices` retorna informações mínimas de apresentação: `deviceId`, `nickname`, existência de localização, `publishedAtEpochMs` e eventualmente `accuracy`. **Não** expõe coordenadas na listagem.
 - `GET /devices/{deviceId}/location` retorna a localização quando existir; `404` quando não houver.
 - O relay não implementa autenticação própria: os endpoints respondem sem `Authorization`, e a segurança é garantida pela rede privada (ver seção 13).
+- `PUT /devices/{deviceId}/location` aplica uma guarda de ordenação no servidor e responde `409 Conflict` quando `recordedAtEpochMs` é mais antigo que o timestamp armazenado (ver seção 22).
 
 ## 11. Política de armazenamento — "last known only"
 
@@ -285,6 +286,24 @@ docker compose up -d --build
 - O estado persiste no volume nomeado `relay-data`, montado em `/data/state.json` (sobrevive a restart/recreate; a última localização volta após reinício).
 - `restart: unless-stopped`; porta publicada `8080:8080`. Sem autenticação própria, publique apenas em rede privada (LAN/Tailscale, firewall) — **nunca** exponha o contêiner diretamente à Internet (ver seção 13).
 
+### Segurança do deploy de produção
+
+O relay agora vive no monorepo Hearthlane (`services/relay/`), mas o deploy de
+produção não mudou:
+
+- O `compose.yaml` da raiz do monorepo é **exclusivamente de desenvolvimento**
+  (ambiente OpenCode) e **nunca** deve ser usado para implantar o relay.
+- O deploy de produção continua sendo `services/relay/deploy/compose.yml`.
+- O ambiente de produção ainda usa a implantação original. Nenhuma migração de
+  deploy foi executada.
+- Antes de qualquer migração, é obrigatório: confirmar a identidade atual do
+  projeto Compose, do contêiner e dos volumes; fazer backup do `state.json` do
+  volume persistente; e executar a migração como uma operação separada e
+  explicitamente autorizada.
+- Nenhum deploy, `docker compose up/down` ou acesso a Proxmox é autorizado a
+  partir deste repositório.
+
+
 ## 19. Decisões arquiteturais
 
 Decisões registradas (não reverter sem justificativa e registro):
@@ -321,10 +340,14 @@ Decisões registradas (não reverter sem justificativa e registro):
 30. Configuração mínima por environment variables (`RELAY_BIND`, `RELAY_PORT`, `RELAY_DATA_FILE`).
 31. Endpoint de health não foi adicionado: o contrato documentado define exatamente 4 endpoints.
 32. Arquivos de deploy (Fase 5) ficam em `deploy/` para não conflitar com o `Dockerfile`/`compose.yml` do ambiente de desenvolvimento na raiz; o relay opera como binário ou contêiner não-root, com volume persistente.
+33. Location ordering guard (Phase 5): a publish whose `recordedAtEpochMs` is strictly older than the stored one is rejected with `409 Conflict`; equal timestamps are accepted as heartbeats that preserve the stored position and refresh only `publishedAtEpochMs`; absent timestamps are accepted for legacy compatibility. The check runs against a candidate state that is persisted before being committed to memory, so a persistence failure never mutates the visible state nor advances the ordering watermark.
 
 ## 20. Roadmap inicial
 
 Fases 0 (documentação), 1 (servidor mínimo), 2 (persistência), 3 (segurança), 4 (testes) concluídas e Fase 5 (deploy) com os arquivos Docker/Compose criados. Pendente: deploy real no homelab e Fase 6 (integração Hearthlane).
+
+A guarda de ordenação do servidor (a "Phase 5/5.1" descrita na seção 22) foi implementada e testada localmente, mas **não foi implantada**. Ela não altera a numeração do roadmap acima; é registrada como trabalho da integração do cliente (Fase 6).
+
 
 ### Fase 0 — Documentação e contrato (concluída)
 - `AGENTS.md`
@@ -381,6 +404,90 @@ Fases 0 (documentação), 1 (servidor mínimo), 2 (persistência), 3 (segurança
 - Sem autenticação própria: os endpoints respondem sem `Authorization` e o relay deve operar somente na rede privada (ver seção 13).
 - Testes abrangentes (unitários, HTTP, persistência, concorrência e privacidade dos logs) passam com `go test -race`.
 - Deploy via Docker/Compose em `deploy/` (ver seção 18); pendente o deploy real no homelab e a integração com o cliente Hearthlane (Fase 6).
-- O repositório contém somente o relay. O `Dockerfile` e o `compose.yml` na raiz pertencem ao ambiente de desenvolvimento do OpenCode, não ao relay.
+- **Guarda de ordenação (Phase 5/5.1, seção 22):** implementada e testada localmente (ordenação estrita por `recordedAtEpochMs`, timestamps iguais como heartbeat, `409 Conflict` e persistência transacional), mas **não implantada**.
+- **Monorepo:** o relay agora vive no monorepo Hearthlane em `services/relay/`. O `Dockerfile` e o `compose.yaml` na raiz do monorepo pertencem ao ambiente de desenvolvimento do OpenCode, não ao relay. O deploy de produção continua em `services/relay/deploy/` e permanece inalterado.
 
 O objetivo desta fase foi deixar um servidor mínimo, com o contrato e os limites arquiteturais respeitados, pronto para as próximas fases de deploy e integração.
+
+
+## 22. Location ordering guard (Phase 5)
+
+The relay enforces a strict server-side ordering rule per device, based on
+`recordedAtEpochMs`:
+
+| Incoming vs. stored `recordedAtEpochMs` | Result |
+|---|---|
+| No stored location | accept and replace (`204 No Content`) |
+| Incoming > stored | accept and replace (`204 No Content`) |
+| Incoming == stored | accept as heartbeat, preserve position, refresh `publishedAtEpochMs` (`204 No Content`) |
+| Incoming < stored | reject (`409 Conflict`) |
+
+- The comparison has no tolerance and does not use sequence numbers or session
+  IDs. A newer location is never overwritten by an older one.
+- The ordering check and the in-memory update happen atomically under the
+  existing state lock (`sync.RWMutex`), so concurrent publishes for the same
+  device cannot regress `recordedAtEpochMs`.
+- The check, the in-memory update and the persistence write are serialized by a
+  single writer mutex. This preserves the "last known only" guarantee and
+  prevents an older persistence snapshot from overwriting a newer one on disk.
+  Reads are unaffected and remain concurrent.
+- On rejection the relay returns `409 Conflict` with body
+  `{"error":"recordedAtEpochMs_out_of_order"}` and leaves the stored location
+  and `publishedAtEpochMs` unchanged. The error body never contains
+  coordinates or other private data.
+- Equal timestamps are accepted on purpose: this preserves stationary presence
+  heartbeats, where the client re-publishes the last position with the same
+  `recordedAtEpochMs`, and keeps retry compatibility. In this case the relay
+  treats the update as a heartbeat: it keeps the stored `latitude`, `longitude`,
+  `accuracy`, `provider` and `recordedAtEpochMs`, and refreshes only
+  `publishedAtEpochMs`. The relay still owns `publishedAtEpochMs` and regenerates
+  it only when an update is accepted; it never generates a new
+  `recordedAtEpochMs`.
+
+### Optional and legacy timestamps
+
+`recordedAtEpochMs` is optional in the contract. The explicit compatibility
+policy is:
+
+- Incoming `recordedAtEpochMs` absent: accept. A client that omits ordering
+  information cannot be ordered against, so existing clients and manual calls
+  that never send the field keep working.
+- Stored `recordedAtEpochMs` absent (legacy persisted location): accept any
+  incoming update, since there is no stored timestamp to compare against. The
+  incoming timestamp, when present, becomes the stored one.
+- Both present: apply the strict rule above.
+- `recordedAtEpochMs: 0` is a valid value and participates in the comparison
+  like any other number.
+
+This policy does not silently rewrite or drop legacy data: existing state files
+load unchanged, and the guard applies to them only once both the stored and the
+incoming location carry a timestamp.
+
+### Persistence consistency (transactional commit)
+
+Ordering and durability are applied as a single transaction per write:
+
+1. The ordering rule is evaluated against a candidate copy of the state; the
+   live state is not modified while the candidate is built.
+2. The candidate is serialized and written to disk with the existing atomic
+   write (temporary file, `fsync`, rename).
+3. Only after the write succeeds is the candidate committed to the in-memory
+   state.
+
+As a result, a failed persistence never exposes the unsuccessful location, never
+changes the stored `recordedAtEpochMs` (the ordering watermark does not advance),
+and never serves a position that is not on disk. A retry of the same write after
+the underlying problem is fixed then succeeds normally. Nickname updates follow
+the same pattern: a failed nickname write leaves the previous state intact.
+Concurrent reads always observe a complete, committed state, never a partial or
+unpersisted update.
+
+### Client compatibility note
+
+The Android client recognizes `409 Conflict` with
+`recordedAtEpochMs_out_of_order` as a permanent, per-fix ordering rejection. It
+discards the rejected fix, applies no publish backoff, does not count it as a
+failure, and waits for a newer eligible fix; a stale presence heartbeat is not
+re-sent. Any other `409` response, a malformed or empty body, and every other
+non-2xx status keep the existing client failure behavior. This required no relay
+contract change beyond the rejection behavior documented here.

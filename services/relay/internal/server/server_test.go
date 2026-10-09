@@ -692,3 +692,574 @@ func TestPublishedAtGeneratedByRelay(t *testing.T) {
 		t.Fatalf("publishedAtEpochMs must be generated at acceptance time by the relay, got %d (before %d)", loc.PublishedAtEpochMs, before)
 	}
 }
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func locBody(lat, lon float64, recordedAt *int64) map[string]any {
+	body := map[string]any{"latitude": lat, "longitude": lon}
+	if recordedAt != nil {
+		body["recordedAtEpochMs"] = *recordedAt
+	}
+	return body
+}
+
+func getStoredLocation(t *testing.T, e *env, deviceID string) struct {
+	Latitude           float64 `json:"latitude"`
+	Longitude          float64 `json:"longitude"`
+	RecordedAtEpochMs  *int64  `json:"recordedAtEpochMs"`
+	PublishedAtEpochMs int64   `json:"publishedAtEpochMs"`
+} {
+	t.Helper()
+	_, data := mustDo(t, e, "GET", locationURL(e, deviceID), nil)
+	var loc struct {
+		Latitude           float64 `json:"latitude"`
+		Longitude          float64 `json:"longitude"`
+		RecordedAtEpochMs  *int64  `json:"recordedAtEpochMs"`
+		PublishedAtEpochMs int64   `json:"publishedAtEpochMs"`
+	}
+	if err := json.Unmarshal(data, &loc); err != nil {
+		t.Fatal(err)
+	}
+	return loc
+}
+
+func readPersistedLocation(t *testing.T, path, deviceID string) (float64, float64, *int64) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Devices map[string]struct {
+			Location struct {
+				Latitude          float64 `json:"latitude"`
+				Longitude         float64 `json:"longitude"`
+				RecordedAtEpochMs *int64  `json:"recordedAtEpochMs"`
+			} `json:"location"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("state file is not valid JSON: %v", err)
+	}
+	dev, ok := file.Devices[deviceID]
+	if !ok {
+		t.Fatalf("device %q missing from state file", deviceID)
+	}
+	return dev.Location.Latitude, dev.Location.Longitude, dev.Location.RecordedAtEpochMs
+}
+
+func TestPublishFirstPositionAccepted(t *testing.T) {
+	e := newTestServer(t)
+	ts := int64(1000)
+	resp, _ := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &ts))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("first position: expected 204, got %d", resp.StatusCode)
+	}
+	if got := getStoredLocation(t, e, "d1"); got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != ts {
+		t.Fatalf("first position not stored: %+v", got)
+	}
+}
+
+func TestPublishNewerRecordedAtAccepted(t *testing.T) {
+	e := newTestServer(t)
+	older := int64(1000)
+	newer := int64(2000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &older))
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &newer))
+	got := getStoredLocation(t, e, "d1")
+	if got.Latitude != 3 || got.Longitude != 4 || got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != newer {
+		t.Fatalf("newer position not applied: %+v", got)
+	}
+}
+
+func TestPublishOlderRecordedAtRejectedWith409(t *testing.T) {
+	e := newTestServer(t)
+	newer := int64(2000)
+	older := int64(1000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &newer))
+	_, before := mustDo(t, e, "GET", locationURL(e, "d1"), nil)
+
+	resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(9, 9, &older))
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 for older timestamp, got %d: %s", resp.StatusCode, data)
+	}
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(data, &errBody); err != nil {
+		t.Fatal(err)
+	}
+	if errBody.Error != "recordedAtEpochMs_out_of_order" {
+		t.Fatalf("unexpected error body: %q", errBody.Error)
+	}
+	if strings.Contains(string(data), "latitude") || strings.Contains(string(data), "longitude") {
+		t.Fatalf("409 body must not leak coordinates: %s", data)
+	}
+
+	_, after := mustDo(t, e, "GET", locationURL(e, "d1"), nil)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("rejected update changed state: before=%s after=%s", before, after)
+	}
+}
+
+func TestPublishEqualRecordedAtAcceptedPreservesPosition(t *testing.T) {
+	e := newTestServer(t)
+	ts := int64(2000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &ts))
+	first := getStoredLocation(t, e, "d1")
+	time.Sleep(2 * time.Millisecond)
+	// Equal timestamp with different coordinates: accepted as a heartbeat.
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &ts))
+	got := getStoredLocation(t, e, "d1")
+	if got.Latitude != 1 || got.Longitude != 2 {
+		t.Fatalf("equal timestamp must preserve the stored coordinates: %+v", got)
+	}
+	if got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != ts {
+		t.Fatalf("equal timestamp must preserve recordedAtEpochMs: %+v", got)
+	}
+	if got.PublishedAtEpochMs < first.PublishedAtEpochMs {
+		t.Fatalf("publishedAtEpochMs must not decrease: %d -> %d", first.PublishedAtEpochMs, got.PublishedAtEpochMs)
+	}
+}
+
+func TestHeartbeatRePublishAcceptedAndRefreshesPublishedAt(t *testing.T) {
+	e := newTestServer(t)
+	ts := int64(3000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(-23.55, -46.63, &ts))
+	first := getStoredLocation(t, e, "d1")
+	time.Sleep(2 * time.Millisecond)
+	// Presence heartbeat: identical position and identical recordedAtEpochMs.
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(-23.55, -46.63, &ts))
+	second := getStoredLocation(t, e, "d1")
+
+	if second.RecordedAtEpochMs == nil || *second.RecordedAtEpochMs != ts {
+		t.Fatalf("heartbeat must preserve recordedAtEpochMs: %+v", second)
+	}
+	if second.PublishedAtEpochMs < first.PublishedAtEpochMs {
+		t.Fatalf("publishedAtEpochMs must not decrease: %d -> %d", first.PublishedAtEpochMs, second.PublishedAtEpochMs)
+	}
+	if second.Latitude != -23.55 || second.Longitude != -46.63 {
+		t.Fatalf("heartbeat position changed: %+v", second)
+	}
+}
+
+func TestRejectedUpdateLeavesStateFileUnchanged(t *testing.T) {
+	e := newTestServer(t)
+	newer := int64(2000)
+	older := int64(1000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &newer))
+	before, err := os.ReadFile(e.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(9, 9, &older))
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", resp.StatusCode, data)
+	}
+	after, err := os.ReadFile(e.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("rejected update rewrote the state file:\nbefore=%s\nafter=%s", before, after)
+	}
+}
+
+func TestPersistenceRetainsNewestAcceptedPosition(t *testing.T) {
+	e := newTestServer(t)
+	older := int64(1000)
+	newer := int64(2000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &older))
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &newer))
+	// A stale retry must not overwrite the newest snapshot on disk.
+	doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(9, 9, &older))
+
+	lat, lon, recordedAt := readPersistedLocation(t, e.path, "d1")
+	if lat != 3 || lon != 4 || recordedAt == nil || *recordedAt != newer {
+		t.Fatalf("state file does not hold the newest position: lat=%v lon=%v recordedAt=%v", lat, lon, recordedAt)
+	}
+}
+
+func TestRestartLoadsNewestPersistedPosition(t *testing.T) {
+	e := newTestServer(t)
+	older := int64(1000)
+	newer := int64(2000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &older))
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &newer))
+	doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(9, 9, &older))
+
+	st, err := store.New(e.path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := newTestServerAt(t, e.path, st)
+	got := getStoredLocation(t, restarted, "d1")
+	if got.Latitude != 3 || got.Longitude != 4 || got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != newer {
+		t.Fatalf("restart did not load the newest position: %+v", got)
+	}
+}
+
+func TestConcurrentPublishesCannotRegressRecordedAt(t *testing.T) {
+	e := newTestServer(t)
+	const n = 64
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ts := int64(i + 1)
+			b, err := json.Marshal(locBody(float64(i), float64(i), &ts))
+			if err != nil {
+				errs <- err
+				return
+			}
+			req, err := http.NewRequest("PUT", locationURL(e, "d1"), bytes.NewReader(b))
+			if err != nil {
+				errs <- err
+				return
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusConflict {
+				errs <- fmt.Errorf("unexpected status: %d", resp.StatusCode)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+
+	got := getStoredLocation(t, e, "d1")
+	if got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != n {
+		t.Fatalf("in-memory recordedAtEpochMs regressed: %+v", got)
+	}
+	_, _, recordedAt := readPersistedLocation(t, e.path, "d1")
+	if recordedAt == nil || *recordedAt != n {
+		t.Fatalf("persisted recordedAtEpochMs regressed: %v", recordedAt)
+	}
+}
+
+func TestLegacyMissingRecordedAtCompatibility(t *testing.T) {
+	e := newTestServer(t)
+	// A legacy client without ordering information is accepted.
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, nil))
+	if got := getStoredLocation(t, e, "d1"); got.RecordedAtEpochMs != nil {
+		t.Fatalf("missing recordedAtEpochMs must stay absent: %+v", got)
+	}
+	// A timestamped publish is accepted over a stored location with no timestamp.
+	ts := int64(1000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &ts))
+	if got := getStoredLocation(t, e, "d1"); got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != ts {
+		t.Fatalf("timestamped publish not accepted over legacy location: %+v", got)
+	}
+	// A later publish without a timestamp is accepted (no ordering basis).
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(5, 6, nil))
+	got := getStoredLocation(t, e, "d1")
+	if got.Latitude != 5 || got.Longitude != 6 || got.RecordedAtEpochMs != nil {
+		t.Fatalf("legacy publish did not replace the position: %+v", got)
+	}
+}
+
+func TestLegacyPersistedFileWithoutRecordedAt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	legacy := `{"devices":{"d1":{"location":{"latitude":1,"longitude":2,"publishedAtEpochMs":100}}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(path).Load()
+	if err != nil {
+		t.Fatalf("legacy state file must load: %v", err)
+	}
+	e := newTestServerAt(t, path, st)
+	ts := int64(1000)
+	resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &ts))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("timestamped publish over legacy data: expected 204, got %d: %s", resp.StatusCode, data)
+	}
+	if got := getStoredLocation(t, e, "d1"); got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != ts {
+		t.Fatalf("timestamped publish over legacy data not applied: %+v", got)
+	}
+}
+
+func TestZeroRecordedAtOrdering(t *testing.T) {
+	e := newTestServer(t)
+	zero := int64(0)
+	resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &zero))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("zero timestamp must be accepted on first publish, got %d: %s", resp.StatusCode, data)
+	}
+	// Equal zero is accepted (heartbeat compatibility).
+	resp, data = doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &zero))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("equal zero timestamp must be accepted, got %d: %s", resp.StatusCode, data)
+	}
+	// A positive timestamp is accepted over a stored zero.
+	positive := int64(1)
+	resp, data = doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(5, 6, &positive))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("newer timestamp over zero must be accepted, got %d: %s", resp.StatusCode, data)
+	}
+	// A stale zero is rejected once a newer timestamp is stored.
+	resp, data = doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(7, 8, &zero))
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale zero timestamp must be rejected, got %d: %s", resp.StatusCode, data)
+	}
+}
+
+func TestEqualTimestampPreservesPositionAndRefreshesPublishedAt(t *testing.T) {
+	e := newTestServer(t)
+	ts := int64(5000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), map[string]any{
+		"latitude": 1, "longitude": 2, "accuracy": 10, "provider": "gps", "recordedAtEpochMs": ts,
+	})
+	first := getStoredLocation(t, e, "d1")
+	time.Sleep(2 * time.Millisecond)
+	// Same recordedAtEpochMs but different coordinates, accuracy and provider.
+	mustDo(t, e, "PUT", locationURL(e, "d1"), map[string]any{
+		"latitude": 3, "longitude": 4, "accuracy": 20, "provider": "network", "recordedAtEpochMs": ts,
+	})
+	_, data := mustDo(t, e, "GET", locationURL(e, "d1"), nil)
+	var loc struct {
+		Latitude           float64  `json:"latitude"`
+		Longitude          float64  `json:"longitude"`
+		Accuracy           *float64 `json:"accuracy"`
+		Provider           *string  `json:"provider"`
+		RecordedAtEpochMs  *int64   `json:"recordedAtEpochMs"`
+		PublishedAtEpochMs int64    `json:"publishedAtEpochMs"`
+	}
+	if err := json.Unmarshal(data, &loc); err != nil {
+		t.Fatal(err)
+	}
+	if loc.Latitude != 1 || loc.Longitude != 2 {
+		t.Fatalf("equal timestamp must preserve coordinates: %+v", loc)
+	}
+	if loc.Accuracy == nil || *loc.Accuracy != 10 || loc.Provider == nil || *loc.Provider != "gps" {
+		t.Fatalf("equal timestamp must preserve accuracy/provider: %+v", loc)
+	}
+	if loc.RecordedAtEpochMs == nil || *loc.RecordedAtEpochMs != ts {
+		t.Fatalf("equal timestamp must preserve recordedAtEpochMs: %+v", loc)
+	}
+	if loc.PublishedAtEpochMs < first.PublishedAtEpochMs {
+		t.Fatalf("equal timestamp must refresh publishedAtEpochMs: %d -> %d", first.PublishedAtEpochMs, loc.PublishedAtEpochMs)
+	}
+}
+
+// newFailingPathServerWithState builds a server whose persistence directory
+// does not exist, so every store.Save call fails deterministically.
+func newFailingPathServerWithState(t *testing.T, st *state.State) *env {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "missing", "state.json")
+	return newTestServerAt(t, path, st)
+}
+
+func newFailingPathServer(t *testing.T) *env {
+	t.Helper()
+	return newFailingPathServerWithState(t, state.New())
+}
+
+func requestRaw(method, url string, body []byte) (int, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, rd)
+	if err != nil {
+		return 0, nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, data, err
+}
+
+func TestFailedLocationPersistenceLeavesMemoryUnchanged(t *testing.T) {
+	e := newFailingPathServer(t)
+	ts := int64(2000)
+	resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &ts))
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on persistence failure, got %d: %s", resp.StatusCode, data)
+	}
+	// The unsuccessful location must not be visible.
+	status, _, err := requestRaw("GET", locationURL(e, "d1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusNotFound {
+		t.Fatalf("unsuccessful location leaked into memory (GET status %d)", status)
+	}
+	if _, err := os.Stat(e.path); err == nil {
+		t.Fatalf("expected no persisted state file at %s", e.path)
+	}
+}
+
+func TestFailedPersistenceDoesNotAdvanceOrdering(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	e := newTestServerAt(t, path, state.New())
+
+	// Establish durable state at t1.
+	t1 := int64(1000)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &t1))
+
+	// Break persistence without removing the server's in-memory state: replace
+	// the state path with a directory so the atomic rename fails.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t3 := int64(3000)
+	if resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(3, 4, &t3)); resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 while persistence is broken, got %d: %s", resp.StatusCode, data)
+	}
+
+	// Restore persistence and publish a value between t1 and the failed t3. If
+	// the failed write had advanced the watermark, this would be a false 409.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	t2 := int64(2000)
+	resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(5, 6, &t2))
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("failed write must not advance ordering: expected 204, got %d: %s", resp.StatusCode, data)
+	}
+	got := getStoredLocation(t, e, "d1")
+	if got.RecordedAtEpochMs == nil || *got.RecordedAtEpochMs != t2 {
+		t.Fatalf("stored timestamp should be t2 (%d): %+v", t2, got)
+	}
+	_, _, recordedAt := readPersistedLocation(t, path, "d1")
+	if recordedAt == nil || *recordedAt != t2 {
+		t.Fatalf("persisted timestamp should be t2 (%d): %v", t2, recordedAt)
+	}
+}
+
+func TestPersistenceFailureSelfHealsOnNextSuccessfulWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing", "state.json")
+	e := newTestServerAt(t, path, state.New())
+
+	ts1 := int64(1000)
+	if resp, _ := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &ts1)); resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected first publish to fail persistence, got %d", resp.StatusCode)
+	}
+	// The failed write is not visible.
+	status, _, err := requestRaw("GET", locationURL(e, "d1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusNotFound {
+		t.Fatalf("failed write leaked into memory (GET status %d)", status)
+	}
+
+	// Repair persistence; retrying the same fix must now succeed.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if resp, data := doRequest(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &ts1)); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("retry after repair must succeed, got %d: %s", resp.StatusCode, data)
+	}
+
+	lat, lon, recordedAt := readPersistedLocation(t, path, "d1")
+	if lat != 1 || lon != 2 || recordedAt == nil || *recordedAt != ts1 {
+		t.Fatalf("state file does not hold the retried position: lat=%v lon=%v recordedAt=%v", lat, lon, recordedAt)
+	}
+}
+
+func TestFailedNicknamePersistenceLeavesMemoryUnchanged(t *testing.T) {
+	e := newFailingPathServer(t)
+	resp, data := doRequest(t, e, "PUT", nicknameURL(e, "d1"), map[string]any{"nickname": "Tablet"})
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on nickname persistence failure, got %d: %s", resp.StatusCode, data)
+	}
+	_, data = mustDo(t, e, "GET", e.ts.URL+"/devices", nil)
+	if strings.Contains(string(data), "Tablet") {
+		t.Fatalf("unsuccessful nickname leaked into memory: %s", data)
+	}
+	var out struct {
+		Devices []any `json:"devices"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Devices) != 0 {
+		t.Fatalf("expected no devices after failed nickname persistence: %s", data)
+	}
+}
+
+func TestConcurrentReadsNeverObserveUncommittedState(t *testing.T) {
+	st := state.New()
+	seed := int64(1000)
+	st.PublishLocation("d1", &state.Location{Latitude: 1, Longitude: 2, RecordedAtEpochMs: &seed, PublishedAtEpochMs: 1})
+	e := newFailingPathServerWithState(t, st)
+
+	const writers = 32
+	const readers = 32
+	var wg sync.WaitGroup
+	errs := make(chan error, writers+readers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ts := int64(2000 + i)
+			b, err := json.Marshal(locBody(float64(i), -float64(i), &ts))
+			if err != nil {
+				errs <- err
+				return
+			}
+			status, _, err := requestRaw("PUT", locationURL(e, "d1"), b)
+			if err != nil {
+				errs <- err
+				return
+			}
+			// Persistence always fails, so the update must never be committed.
+			if status != http.StatusInternalServerError {
+				errs <- fmt.Errorf("writer: expected 500, got %d", status)
+			}
+		}(i)
+	}
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				status, data, err := requestRaw("GET", locationURL(e, "d1"), nil)
+				if err != nil {
+					errs <- err
+					return
+				}
+				var loc struct {
+					Latitude          float64 `json:"latitude"`
+					Longitude         float64 `json:"longitude"`
+					RecordedAtEpochMs *int64  `json:"recordedAtEpochMs"`
+				}
+				if err := json.Unmarshal(data, &loc); err != nil {
+					errs <- err
+					return
+				}
+				if status != http.StatusOK || loc.Latitude != 1 || loc.Longitude != 2 ||
+					loc.RecordedAtEpochMs == nil || *loc.RecordedAtEpochMs != seed {
+					errs <- fmt.Errorf("reader observed uncommitted state: status=%d loc=%+v", status, loc)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}

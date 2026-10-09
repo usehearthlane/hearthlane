@@ -42,7 +42,7 @@ Nunca implementar, nem mesmo "por precaução":
 
 ## Princípios arquiteturais
 
-1. **Última localização apenas.** Para cada dispositivo, uma publicação substitui completamente a anterior. Nunca armazenar listas de posições nem timestamps anteriores.
+1. **Última localização apenas.** Para cada dispositivo, uma publicação substitui completamente a anterior, exceto quando a publicação é mais antiga segundo `recordedAtEpochMs` (Fase 5): nesse caso ela é rejeitada e a localização mais nova é preservada. Um timestamp igual (ambos presentes) é aceito como heartbeat: a posição armazenada é preservada e somente `publishedAtEpochMs` é atualizado. A publicação só altera o estado visível após a persistência ter sucesso (commit transacional), de modo que uma falha de persistência nunca expõe a atualização nem avança a marca de ordenação. Nunca armazenar listas de posições nem timestamps anteriores.
 2. **`publishedAtEpochMs` é gerado pelo relay.** O cliente nunca controla esse campo.
 3. **`deviceId` é a identidade estável.** Nickname é apenas metadado de apresentação, nunca identidade.
 4. **O relay não decide sobre presença.** Available/Stale/Unavailable e os thresholds associados pertencem ao Hearthlane (cliente).
@@ -91,6 +91,7 @@ O contrato é a fronteira com o Hearthlane. Deve permanecer estável. Não alter
 - Corpo de publicação de localização: `latitude` e `longitude` obrigatórias; `accuracy` e `provider` opcionais; `recordedAtEpochMs` indica quando o dispositivo obteve a posição.
 - O relay adiciona `publishedAtEpochMs` (momento em que recebeu/publicou a posição). O cliente não envia esse campo; se enviar, deve ser ignorado ou rejeitado.
 - Publicar localização não apaga nickname; alterar nickname não altera localização.
+- Server-side location ordering guard (Phase 5): `PUT /devices/{deviceId}/location` rejects with `409 Conflict` when `recordedAtEpochMs` is strictly older than the stored `recordedAtEpochMs`, and never overwrites a newer location with an older one. Equal timestamps are accepted as heartbeats that preserve the stored position and refresh only `publishedAtEpochMs`; absent timestamps are accepted for legacy compatibility. A publish is persisted before it is committed to memory, so a failed persistence leaves the visible state and the ordering watermark unchanged. This is the only contract change (new rejection behavior).
 - Remover/limpar nickname deve ser suportado pelo contrato.
 - `GET /devices` não deve incluir coordenadas se não forem necessárias; deve incluir `deviceId`, `nickname`, indicação de existência de localização e `publishedAtEpochMs` (e eventualmente `accuracy`).
 - O relay não implementa autenticação própria: os endpoints respondem sem `Authorization`, e a segurança é responsabilidade da rede privada (ver README seção 13).

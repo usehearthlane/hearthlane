@@ -49,12 +49,198 @@ func (s *State) PublishLocation(deviceID string, loc *Location) {
 	if s.Devices == nil {
 		s.Devices = make(map[string]*Device)
 	}
+	merged, accepted := mergeLocation(currentLocation(s.Devices, deviceID), loc)
+	if !accepted {
+		return
+	}
 	dev, ok := s.Devices[deviceID]
-	if !ok {
+	if !ok || dev == nil {
 		dev = &Device{}
 		s.Devices[deviceID] = dev
 	}
-	dev.Location = loc
+	dev.Location = merged
+}
+
+// PublishLocationIfNewer atomically applies the strict ordering rule for a
+// device and, when the update is accepted, returns a serialized snapshot of
+// the state suitable for persistence.
+//
+// The comparison and the state mutation happen under a single lock, so
+// concurrent publishes for the same device cannot regress recordedAtEpochMs.
+// This is the atomic, in-memory primitive; the server uses BeginLocation and
+// Commit instead so that persistence can be transactional.
+func (s *State) PublishLocationIfNewer(deviceID string, loc *Location) (bool, []byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Devices == nil {
+		s.Devices = make(map[string]*Device)
+	}
+	merged, accepted := mergeLocation(currentLocation(s.Devices, deviceID), loc)
+	if !accepted {
+		return false, nil, nil
+	}
+	dev, ok := s.Devices[deviceID]
+	if !ok || dev == nil {
+		dev = &Device{}
+		s.Devices[deviceID] = dev
+	}
+	dev.Location = merged
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return false, nil, err
+	}
+	return true, data, nil
+}
+
+// Update is a proposed state change built from a consistent snapshot of the
+// live state without mutating it. It is serialized and persisted before being
+// committed, so a persistence failure never changes the visible state.
+type Update struct {
+	devices map[string]*Device
+}
+
+// BeginLocation builds a candidate update for a location publish. It applies
+// the strict ordering rule and returns accepted=false when the incoming
+// timestamp is older than the stored one. The live state is not modified.
+//
+// Ordering rule, based on recordedAtEpochMs:
+//   - no stored location: accept and replace;
+//   - incoming > stored: accept and replace;
+//   - incoming == stored (both present): accept as a heartbeat, preserving the
+//     stored latitude, longitude, accuracy, provider and recordedAtEpochMs,
+//     refreshing only publishedAtEpochMs;
+//   - incoming < stored: reject;
+//   - either timestamp absent (legacy/optional): accept and replace.
+func (s *State) BeginLocation(deviceID string, loc *Location) (*Update, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	devices := cloneDeviceMap(s.Devices)
+	merged, accepted := mergeLocation(currentLocation(devices, deviceID), loc)
+	if !accepted {
+		return nil, false
+	}
+	dev := cloneDevice(devices[deviceID])
+	if dev == nil {
+		dev = &Device{}
+	}
+	dev.Location = merged
+	devices[deviceID] = dev
+	return &Update{devices: devices}, true
+}
+
+// BeginNickname builds a candidate update for a nickname change mirroring
+// SetNickname, without modifying the live state.
+func (s *State) BeginNickname(deviceID, nickname string) *Update {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	devices := cloneDeviceMap(s.Devices)
+	dev, ok := devices[deviceID]
+	if !ok {
+		if nickname == "" {
+			return &Update{devices: devices}
+		}
+		dev = &Device{}
+	} else {
+		dev = cloneDevice(dev)
+	}
+	dev.Nickname = nickname
+	if nickname == "" && dev.Location == nil {
+		delete(devices, deviceID)
+	} else {
+		devices[deviceID] = dev
+	}
+	return &Update{devices: devices}
+}
+
+// Snapshot serializes the candidate state using the same JSON shape as State.
+func (u *Update) Snapshot() ([]byte, error) {
+	return json.MarshalIndent(&State{Devices: u.devices}, "", "  ")
+}
+
+// Commit publishes a candidate update into the live state. Readers observe
+// either the previous state or the committed state, never a partial update.
+func (s *State) Commit(u *Update) {
+	if u == nil {
+		return
+	}
+	s.mu.Lock()
+	s.Devices = u.devices
+	s.mu.Unlock()
+}
+
+// mergeLocation decides how an incoming location is applied over a stored one.
+// It returns the location to store and whether the incoming location is
+// accepted. The returned location is never the same object as stored, so the
+// caller may commit it without mutating the previous state.
+func mergeLocation(stored, incoming *Location) (*Location, bool) {
+	if stored == nil {
+		return incoming, true
+	}
+	if !acceptsRecordedAt(incoming.RecordedAtEpochMs, stored.RecordedAtEpochMs) {
+		return nil, false
+	}
+	if equalRecordedAt(incoming.RecordedAtEpochMs, stored.RecordedAtEpochMs) {
+		merged := *stored
+		merged.PublishedAtEpochMs = incoming.PublishedAtEpochMs
+		return cloneLocation(&merged), true
+	}
+	return incoming, true
+}
+
+func currentLocation(devices map[string]*Device, deviceID string) *Location {
+	dev, ok := devices[deviceID]
+	if !ok || dev == nil {
+		return nil
+	}
+	return dev.Location
+}
+
+func acceptsRecordedAt(incoming, stored *int64) bool {
+	if incoming == nil || stored == nil {
+		return true
+	}
+	return *incoming >= *stored
+}
+
+func equalRecordedAt(incoming, stored *int64) bool {
+	return incoming != nil && stored != nil && *incoming == *stored
+}
+
+func cloneDeviceMap(src map[string]*Device) map[string]*Device {
+	dst := make(map[string]*Device, len(src))
+	for id, dev := range src {
+		dst[id] = dev
+	}
+	return dst
+}
+
+func cloneDevice(dev *Device) *Device {
+	if dev == nil {
+		return nil
+	}
+	cp := *dev
+	cp.Location = cloneLocation(dev.Location)
+	return &cp
+}
+
+func cloneLocation(loc *Location) *Location {
+	if loc == nil {
+		return nil
+	}
+	cp := *loc
+	if loc.Accuracy != nil {
+		a := *loc.Accuracy
+		cp.Accuracy = &a
+	}
+	if loc.Provider != nil {
+		p := *loc.Provider
+		cp.Provider = &p
+	}
+	if loc.RecordedAtEpochMs != nil {
+		r := *loc.RecordedAtEpochMs
+		cp.RecordedAtEpochMs = &r
+	}
+	return &cp
 }
 
 func (s *State) SetNickname(deviceID, nickname string) {

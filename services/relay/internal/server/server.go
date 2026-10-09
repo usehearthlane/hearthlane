@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"hearthlane-relay/internal/state"
@@ -18,9 +19,10 @@ const (
 )
 
 type Server struct {
-	st     *state.State
-	store  *store.Store
-	logger *log.Logger
+	st      *state.State
+	store   *store.Store
+	logger  *log.Logger
+	writeMu sync.Mutex
 }
 
 type errorResponse struct {
@@ -61,10 +63,14 @@ func (s *Server) handlePutLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	loc.PublishedAtEpochMs = time.Now().UnixMilli()
-	s.st.PublishLocation(deviceID, loc)
-	if err := s.persist(); err != nil {
+	accepted, err := s.publishLocation(deviceID, loc)
+	if err != nil {
 		s.logger.Printf("error persisting state: %v", err)
 		writeError(w, http.StatusInternalServerError, "persistence error")
+		return
+	}
+	if !accepted {
+		writeError(w, http.StatusConflict, "recordedAtEpochMs_out_of_order")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -107,8 +113,7 @@ func (s *Server) handlePutNickname(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "nickname too long")
 		return
 	}
-	s.st.SetNickname(deviceID, nick)
-	if err := s.persist(); err != nil {
+	if err := s.setNickname(deviceID, nick); err != nil {
 		s.logger.Printf("error persisting state: %v", err)
 		writeError(w, http.StatusInternalServerError, "persistence error")
 		return
@@ -116,12 +121,41 @@ func (s *Server) handlePutNickname(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) persist() error {
-	data, err := s.st.Snapshot()
+// publishLocation serializes the ordering check, the persistence write and the
+// in-memory commit. The candidate state is persisted first and only committed
+// to memory after Save succeeds, so a persistence failure never exposes the
+// unsuccessful location or advances the ordering watermark.
+func (s *Server) publishLocation(deviceID string, loc *state.Location) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	update, accepted := s.st.BeginLocation(deviceID, loc)
+	if !accepted {
+		return false, nil
+	}
+	data, err := update.Snapshot()
+	if err != nil {
+		return false, fmt.Errorf("serialize state: %w", err)
+	}
+	if err := s.store.Save(data); err != nil {
+		return false, err
+	}
+	s.st.Commit(update)
+	return true, nil
+}
+
+func (s *Server) setNickname(deviceID, nickname string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	update := s.st.BeginNickname(deviceID, nickname)
+	data, err := update.Snapshot()
 	if err != nil {
 		return fmt.Errorf("serialize state: %w", err)
 	}
-	return s.store.Save(data)
+	if err := s.store.Save(data); err != nil {
+		return err
+	}
+	s.st.Commit(update)
+	return nil
 }
 
 func (s *Server) requireDeviceID(w http.ResponseWriter, r *http.Request) (string, bool) {

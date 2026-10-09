@@ -3,8 +3,11 @@ package state
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func ptr(v int64) *int64 { return &v }
 
 func newLoc(lat, lon float64, published int64) *Location {
 	return &Location{Latitude: lat, Longitude: lon, PublishedAtEpochMs: published}
@@ -186,5 +189,120 @@ func TestValidateCoordinates(t *testing.T) {
 		if err := ValidateCoordinates(v[0], v[1]); err == nil {
 			t.Fatalf("expected invalid %v", v)
 		}
+	}
+}
+
+func TestPublishLocationIfNewerOrdering(t *testing.T) {
+	cases := []struct {
+		name          string
+		stored        *int64
+		incoming      *int64
+		accept        bool
+		wantLat       float64
+		wantLon       float64
+		wantPublished int64
+	}{
+		{"first position", nil, nil, true, 3, 4, 200},
+		{"first position with timestamp", nil, ptr(5), true, 3, 4, 200},
+		{"newer timestamp", ptr(10), ptr(11), true, 3, 4, 200},
+		{"equal timestamp heartbeat", ptr(10), ptr(10), true, 1, 2, 200},
+		{"older timestamp", ptr(10), ptr(9), false, 1, 2, 100},
+		{"incoming timestamp absent", ptr(10), nil, true, 3, 4, 200},
+		{"stored timestamp absent", nil, ptr(10), true, 3, 4, 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New()
+			if tc.stored != nil {
+				s.PublishLocation("d1", &Location{
+					Latitude: 1, Longitude: 2, RecordedAtEpochMs: tc.stored, PublishedAtEpochMs: 100,
+				})
+			}
+			accepted, data, err := s.PublishLocationIfNewer("d1", &Location{
+				Latitude: 3, Longitude: 4, RecordedAtEpochMs: tc.incoming, PublishedAtEpochMs: 200,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if accepted != tc.accept {
+				t.Fatalf("accepted=%v, want %v", accepted, tc.accept)
+			}
+			if accepted && len(data) == 0 {
+				t.Fatal("accepted publish must return a snapshot")
+			}
+			if !accepted && len(data) != 0 {
+				t.Fatal("rejected publish must not return a snapshot")
+			}
+			loc, ok := s.Location("d1")
+			if !ok {
+				t.Fatal("expected stored location")
+			}
+			if loc.Latitude != tc.wantLat || loc.Longitude != tc.wantLon || loc.PublishedAtEpochMs != tc.wantPublished {
+				t.Fatalf("unexpected stored location: %+v", loc)
+			}
+		})
+	}
+}
+
+func TestPublishEqualTimestampPreservesPayload(t *testing.T) {
+	s := New()
+	accuracy := 10.0
+	provider := "gps"
+	s.PublishLocation("d1", &Location{
+		Latitude: 1, Longitude: 2, Accuracy: &accuracy, Provider: &provider,
+		RecordedAtEpochMs: ptr(10), PublishedAtEpochMs: 100,
+	})
+	newAccuracy := 20.0
+	newProvider := "network"
+	accepted, _, err := s.PublishLocationIfNewer("d1", &Location{
+		Latitude: 3, Longitude: 4, Accuracy: &newAccuracy, Provider: &newProvider,
+		RecordedAtEpochMs: ptr(10), PublishedAtEpochMs: 200,
+	})
+	if err != nil || !accepted {
+		t.Fatalf("equal timestamp must be accepted: accepted=%v err=%v", accepted, err)
+	}
+	loc, _ := s.Location("d1")
+	if loc.Latitude != 1 || loc.Longitude != 2 {
+		t.Fatalf("equal timestamp must preserve coordinates: %+v", loc)
+	}
+	if loc.Accuracy == nil || *loc.Accuracy != 10 || loc.Provider == nil || *loc.Provider != "gps" {
+		t.Fatalf("equal timestamp must preserve accuracy/provider: %+v", loc)
+	}
+	if loc.RecordedAtEpochMs == nil || *loc.RecordedAtEpochMs != 10 {
+		t.Fatalf("equal timestamp must preserve recordedAtEpochMs: %+v", loc)
+	}
+	if loc.PublishedAtEpochMs != 200 {
+		t.Fatalf("equal timestamp must refresh publishedAtEpochMs: %+v", loc)
+	}
+}
+
+func TestPublishLocationEnforcesOrdering(t *testing.T) {
+	s := New()
+	s.PublishLocation("d1", &Location{Latitude: 1, Longitude: 2, RecordedAtEpochMs: ptr(100), PublishedAtEpochMs: 1})
+	s.PublishLocation("d1", &Location{Latitude: 9, Longitude: 9, RecordedAtEpochMs: ptr(50), PublishedAtEpochMs: 2})
+	loc, _ := s.Location("d1")
+	if loc.Latitude != 1 || loc.Longitude != 2 {
+		t.Fatalf("guard bypassed by PublishLocation: %+v", loc)
+	}
+}
+
+func TestConcurrentPublishLocationIfNewerPreservesMax(t *testing.T) {
+	s := New()
+	const n = 128
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ts := int64(i + 1)
+			_, _, _ = s.PublishLocationIfNewer("d1", &Location{
+				Latitude: float64(i), Longitude: 0, RecordedAtEpochMs: &ts, PublishedAtEpochMs: int64(i),
+			})
+		}(i)
+	}
+	wg.Wait()
+	loc, ok := s.Location("d1")
+	if !ok || loc.RecordedAtEpochMs == nil || *loc.RecordedAtEpochMs != n {
+		t.Fatalf("recordedAtEpochMs regressed under concurrency: %+v ok=%v", loc, ok)
 	}
 }
