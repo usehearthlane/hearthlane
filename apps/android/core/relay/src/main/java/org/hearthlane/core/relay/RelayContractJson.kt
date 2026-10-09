@@ -53,6 +53,13 @@ object RelayContractJson {
     fun parseDeviceList(json: String): List<DeviceInfo> =
         arrayElements(json, "devices").mapNotNull(::parseDevice)
 
+    /**
+     * Error body returned by the relay on a non-2xx response
+     * (`{"error":"..."}`), or null when the body is absent or unparseable.
+     * Used to distinguish a permanent ordering rejection from any other error.
+     */
+    fun parseError(json: String): String? = stringField(json, "error")
+
     /** PUT /devices/{id}/location request body. The relay rejects out-of-range
      *  coordinates so the client never sends them. */
     fun locationBody(

@@ -87,4 +87,15 @@ class RelayContractJsonTest {
     fun nicknameBody_escapesQuotes() {
         assertEquals("""{"nickname":"Hall \"A\""}""", RelayContractJson.nicknameBody("Hall \"A\""))
     }
+
+    @Test
+    fun parseError_readsTheErrorFieldOrNull() {
+        assertEquals(
+            "recordedAtEpochMs_out_of_order",
+            RelayContractJson.parseError("""{"error":"recordedAtEpochMs_out_of_order"}"""),
+        )
+        assertNull("an empty body has no error field", RelayContractJson.parseError(""))
+        assertNull("malformed JSON has no error field", RelayContractJson.parseError("{not json"))
+        assertNull("an unrelated object has no error field", RelayContractJson.parseError("""{"deviceId":"d1"}"""))
+    }
 }

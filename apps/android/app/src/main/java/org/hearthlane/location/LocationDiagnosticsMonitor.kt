@@ -44,6 +44,10 @@ object LocationDiagnosticsMonitor {
         val presenceCount: Int = 0,
         val lastPresenceAtMs: Long? = null,
         val lastPresenceDecision: String? = null,
+        /** Permanent relay ordering rejections (never transport failures). */
+        val orderingRejectedCount: Int = 0,
+        val lastOrderingRejectedAtMs: Long? = null,
+        val lastOrderingRejectedKind: String? = null,
     )
 
     private val _state = MutableStateFlow(PublishingState())
@@ -80,6 +84,9 @@ object LocationDiagnosticsMonitor {
                 presenceCount = publisher.presenceCount,
                 lastPresenceAtMs = publisher.lastPresenceAtMs,
                 lastPresenceDecision = publisher.lastPresenceDecision,
+                orderingRejectedCount = publisher.orderingRejectedCount,
+                lastOrderingRejectedAtMs = publisher.lastOrderingRejectedAtMs,
+                lastOrderingRejectedKind = publisher.lastOrderingRejectedKind,
             )
         }
     }

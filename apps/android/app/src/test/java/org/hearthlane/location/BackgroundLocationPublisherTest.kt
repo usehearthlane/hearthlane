@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -716,6 +717,80 @@ class BackgroundLocationPublisherTest {
         runCurrent()
         assertEquals(2, pub.state.value.publishCount)
         assertEquals(PublishDecisionReason.MOVEMENT.name, pub.state.value.lastPublishDecision)
+        pub.stop()
+    }
+
+    // --------------------------------------------- ORDERING REJECTION (409)
+
+    @Test
+    fun `ordering rejection does not back off and a newer fix still publishes`() = runTest {
+        val relay = FakeRelayClient().apply { orderingRejectAtOrBelowEpochMs = 100L }
+        val clock = Clock()
+        val events = mutableListOf<LocationEvent>()
+        val pub = publisher(relay, clock = clock, events = events)
+
+        pub.start()
+        runCurrent()
+        pub.submitFix(sample(1.0, 100L).sample!!)
+        runCurrent()
+
+        // The relay rejects this obsolete fix permanently.
+        assertEquals(0, pub.state.value.publishCount)
+        assertFalse("an ordering rejection is not a transport backoff", pub.state.value.backoffActive)
+        assertNull("no failure error is recorded", pub.state.value.lastError)
+        assertEquals(1, pub.state.value.orderingRejectedCount)
+        assertEquals("POSITION", pub.state.value.lastOrderingRejectedKind)
+        assertNotNull(pub.state.value.lastOrderingRejectedAtMs)
+        assertNull("the rejected fix is not retried", relay.getLocation("d1"))
+
+        val names = events.map { it.name }
+        assertTrue(names.contains(LocationEventLog.EVENT_PUBLISH_ORDERING_REJECTED))
+        assertTrue("never a transport failure", !names.contains(LocationEventLog.EVENT_PUBLISH_FAILURE))
+        assertTrue("never a backoff", !names.contains(LocationEventLog.EVENT_BACKOFF))
+        val event = events.first { it.name == LocationEventLog.EVENT_PUBLISH_ORDERING_REJECTED }
+        assertEquals(
+            "the event carries only safe metadata",
+            setOf("kind", "reason"),
+            event.fields.map { it.first }.toSet(),
+        )
+
+        // A newer eligible fix publishes normally through the normal policy.
+        pub.submitFix(sample(2.0, 200L).sample!!)
+        runCurrent()
+        assertEquals(1, pub.state.value.publishCount)
+        assertEquals(2.0, relay.getLocation("d1")!!.latitude, 0.0)
+        pub.stop()
+    }
+
+    @Test
+    fun `rejected heartbeat is not retried indefinitely`() = runTest {
+        val relay = FakeRelayClient()
+        val clock = Clock()
+        val pub = publisher(relay, clock = clock)
+
+        pub.start()
+        runCurrent()
+        pub.submitFix(sample(1.0, 100L).sample!!)
+        runCurrent()
+        assertEquals(1, pub.state.value.publishCount)
+        assertEquals(1, relay.publishAttempts)
+
+        // The relay now holds this same recordedAt as the newest (equal is a
+        // heartbeat); a stale presence would be rejected. Simulate the relay
+        // having moved ahead by rejecting at or below the stored timestamp.
+        relay.orderingRejectAtOrBelowEpochMs = 100L
+
+        tick(clock, 900_000L)
+        assertEquals("the heartbeat was attempted once", 2, relay.publishAttempts)
+        assertEquals("no presence success was recorded", 0, pub.state.value.presenceCount)
+        assertEquals(1, pub.state.value.orderingRejectedCount)
+        assertEquals("PRESENCE", pub.state.value.lastOrderingRejectedKind)
+        assertFalse("a rejected heartbeat is not a transport backoff", pub.state.value.backoffActive)
+
+        // It is never retried, even well past the presence interval.
+        tick(clock, 1_800_000L)
+        assertEquals("the stale heartbeat is never resent", 2, relay.publishAttempts)
+        assertEquals(0, pub.state.value.presenceCount)
         pub.stop()
     }
 }

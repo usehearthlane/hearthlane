@@ -4,7 +4,6 @@ import org.hearthlane.core.connectivity.HttpBytesResult
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -130,6 +129,83 @@ class HttpRelayClientTest {
             assertTrue("HTTP $status must surface as a relay HTTP error, not a generic network error", thrown != null)
             assertTrue("the status code must be reported: ${thrown?.message}", thrown?.message?.contains("HTTP $status") == true)
         }
+    }
+
+    // ------------------------------------------------ ORDERING REJECTION (409)
+
+    private fun conflict(body: String) = HttpBytesResult(
+        statusCode = 409,
+        contentType = "application/json",
+        finalUrl = "http://relay",
+        body = body.toByteArray(Charsets.UTF_8),
+    )
+
+    @Test
+    fun publishLocation_recognizesTheExactOrderingRejection() = runTest {
+        val transport = RecordingTransport(conflict("""{"error":"recordedAtEpochMs_out_of_order"}"""))
+        val client = HttpRelayClient(transport, "http://relay")
+
+        var thrown: RelayOrderingRejectedException? = null
+        try {
+            client.publishLocation("d1", DeviceLocation(0.0, 0.0, 1f, 1L))
+        } catch (e: RelayOrderingRejectedException) {
+            thrown = e
+        }
+        assertTrue("a 409 with the contract error must be an ordering rejection", thrown != null)
+        assertTrue(
+            "the message must name the contract error: ${thrown?.message}",
+            thrown?.message?.contains("recordedAtEpochMs_out_of_order") == true,
+        )
+    }
+
+    @Test
+    fun publishLocation_doesNotClassifyOtherConflictsAsOrderingRejection() = runTest {
+        for (body in listOf(
+            """{"error":"another_error"}""",
+            """{"error":""}""",
+            """{not json""",
+            "",
+        )) {
+            val transport = RecordingTransport(conflict(body))
+            val client = HttpRelayClient(transport, "http://relay")
+
+            var thrown: RelayException? = null
+            try {
+                client.publishLocation("d1", DeviceLocation(0.0, 0.0, 1f, 1L))
+            } catch (e: RelayException) {
+                thrown = e
+            }
+            assertTrue("a 409 with body '$body' must remain an ordinary failure", thrown != null)
+            assertTrue(
+                "and must NOT be an ordering rejection: ${thrown?.javaClass}",
+                thrown !is RelayOrderingRejectedException,
+            )
+            assertTrue("the status must still be reported", thrown?.message?.contains("HTTP 409") == true)
+        }
+    }
+
+    @Test
+    fun publishLocation_transportFailureIsNotARelayException() = runTest {
+        val transport = object : RelayHttpTransport {
+            override suspend fun request(
+                method: String,
+                url: String,
+                contentType: String?,
+                body: String?,
+                headers: Map<String, String>,
+                timeoutMs: Long,
+            ): HttpBytesResult = throw java.io.IOException("connection refused")
+        }
+        val client = HttpRelayClient(transport, "http://relay")
+
+        var thrown: Exception? = null
+        try {
+            client.publishLocation("d1", DeviceLocation(0.0, 0.0, 1f, 1L))
+        } catch (e: Exception) {
+            thrown = e
+        }
+        assertTrue("a transport error must stay an IOException", thrown is java.io.IOException)
+        assertTrue("and must not be a relay HTTP error", thrown !is RelayException)
     }
 
     @Test

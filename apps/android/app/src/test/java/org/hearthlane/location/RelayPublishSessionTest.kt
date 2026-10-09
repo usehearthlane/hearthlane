@@ -6,6 +6,7 @@ import org.hearthlane.core.connectivity.TsnetGateway
 import org.hearthlane.core.relay.DeviceLocation
 import org.hearthlane.core.relay.RelayConfig
 import org.hearthlane.core.relay.RelayConnection
+import org.hearthlane.core.relay.RelayOrderingRejectedException
 import org.hearthlane.core.relay.RelayTransportKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -36,6 +37,7 @@ class RelayPublishSessionTest {
         var failPublish = false
         var cancelPublish = false
         var authRequired = false
+        var publishResponse: HttpBytesResult? = null
         private var leaseHeld = false
         val requests = mutableListOf<String>()
 
@@ -72,6 +74,7 @@ class RelayPublishSessionTest {
             if (method == "GET") return okBody()
             if (cancelPublish) throw CancellationException("cancelled")
             if (failPublish) throw IOException("publish failed")
+            publishResponse?.let { return it }
             return HttpBytesResult(204, null, url, ByteArray(0))
         }
 
@@ -341,5 +344,40 @@ class RelayPublishSessionTest {
         assertEquals("LOCAL", failure.fields.first { it.first == "transport" }.second)
         assertEquals("NETWORK", failure.fields.first { it.first == "category" }.second)
         assertEquals("LOCAL must never start the node", 0, gateway.ensureCalls)
+    }
+
+    @Test
+    fun `an ordering rejection is never counted as a publish failure`() = runTest {
+        val gateway = CountingGateway().apply {
+            publishResponse = HttpBytesResult(
+                409,
+                "application/json",
+                "http://relay",
+                """{"error":"recordedAtEpochMs_out_of_order"}""".toByteArray(Charsets.UTF_8),
+            )
+        }
+        val events = mutableListOf<LocationEvent>()
+        val session = session(gateway, RelayTransportKind.TAILSCALE, events = events)
+
+        var thrown: RelayOrderingRejectedException? = null
+        try {
+            session.publish("d1", location)
+        } catch (e: RelayOrderingRejectedException) {
+            thrown = e
+        }
+
+        assertTrue("the ordering rejection must propagate", thrown != null)
+        assertEquals("not a publish failure", 0, TsnetLifecycleMonitor.state.value.publishFailureCount)
+        assertEquals("not a publish success", 0, TsnetLifecycleMonitor.state.value.publishSuccessCount)
+        assertEquals("the attempt is still counted", 1, TsnetLifecycleMonitor.state.value.publishAttemptCount)
+        assertEquals("the node is torn down after the attempt", 1, gateway.stopCalls)
+        assertTrue(
+            "an ordering rejection must not emit a failure event",
+            events.none { it.name == LocationEventLog.EVENT_PUBLISH_FAILURE },
+        )
+        assertTrue(
+            "an ordering rejection must not emit a success event",
+            events.none { it.name == LocationEventLog.EVENT_PUBLISH_SUCCESS },
+        )
     }
 }

@@ -3,6 +3,7 @@ package org.hearthlane.location
 import android.location.Location
 import android.os.SystemClock
 import org.hearthlane.core.relay.DeviceLocation
+import org.hearthlane.core.relay.RelayOrderingRejectedException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,15 @@ internal class BackgroundLocationPublisher(
         val lastPresenceAtMs: Long? = null,
         /** Last presence decision reason (observability only). */
         val lastPresenceDecision: String? = null,
+        /**
+         * Permanent relay ordering rejections observed (out-of-order
+         * `recordedAtEpochMs`). Never counted as transport failures.
+         */
+        val orderingRejectedCount: Int = 0,
+        /** Wall-clock time of the last ordering rejection. */
+        val lastOrderingRejectedAtMs: Long? = null,
+        /** Kind of the last ordering rejection: "POSITION" or "PRESENCE". */
+        val lastOrderingRejectedKind: String? = null,
     )
 
     private val machine = LocationPublisherMachine(distanceMeters)
@@ -313,6 +323,9 @@ internal class BackgroundLocationPublisher(
             PublishOutcome.SUCCESS
         } catch (e: CancellationException) {
             throw e
+        } catch (e: RelayOrderingRejectedException) {
+            recordOrderingRejected(PublishKind.POSITION)
+            PublishOutcome.ORDERING_REJECTED
         } catch (e: Exception) {
             val message = e.message ?: "publish failed"
             _state.update {
@@ -358,10 +371,37 @@ internal class BackgroundLocationPublisher(
             PublishOutcome.SUCCESS
         } catch (e: CancellationException) {
             throw e
+        } catch (e: RelayOrderingRejectedException) {
+            recordOrderingRejected(PublishKind.PRESENCE)
+            PublishOutcome.ORDERING_REJECTED
         } catch (e: Exception) {
             PublishOutcome.FAILURE
         }
         apply(machine.step(machineState.get(), MachineCommand.PublishResult(outcome, PublishKind.PRESENCE), clockMs()))
+    }
+
+    /**
+     * Records a permanent ordering rejection as a privacy-safe event and
+     * timestamp. It is never a publish success or a transport failure: the
+     * counters that drive backoff are untouched, and the machine keeps the
+     * ordering floor.
+     */
+    private fun recordOrderingRejected(kind: PublishKind) {
+        _state.update {
+            it.copy(
+                lastOrderingRejectedAtMs = wallClockMs(),
+                lastOrderingRejectedKind = kind.name,
+            )
+        }
+        emitEvent(
+            LocationEvent(
+                LocationEventLog.EVENT_PUBLISH_ORDERING_REJECTED,
+                listOf(
+                    "kind" to kind.name,
+                    "reason" to "RECORDED_AT_OUT_OF_ORDER",
+                ),
+            ),
+        )
     }
 
     private fun mirror() {
@@ -379,6 +419,7 @@ internal class BackgroundLocationPublisher(
                 presenceCount = m.presenceCount,
                 lastPresenceAtMs = m.lastPresenceAtMs,
                 lastPresenceDecision = m.lastPresenceDecision?.name,
+                orderingRejectedCount = m.orderingRejectedCount,
             )
         }
     }

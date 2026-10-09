@@ -28,6 +28,12 @@ object LocationEventLog {
     const val EVENT_PUBLISH_START = "publish-start"
     const val EVENT_PUBLISH_SUCCESS = "publish-success"
     const val EVENT_PUBLISH_FAILURE = "publish-failure"
+    /**
+     * The relay permanently rejected a publish as out of order
+     * (`recordedAtEpochMs_out_of_order`). This is neither a success nor a
+     * transport failure: no backoff, no failure counter.
+     */
+    const val EVENT_PUBLISH_ORDERING_REJECTED = "publish-ordering-rejected"
     const val EVENT_BACKOFF = "backoff"
 
     // Acquisition events (Phase 3).

@@ -100,6 +100,9 @@ class DiagnosticsReportTest {
             relay = "Reachable",
             deviceId = "hearthlane-ab12cd34",
             deviceNickname = "Meu celular",
+            orderingRejections = 2,
+            lastOrderingRejectedAt = "16:57:20",
+            lastOrderingRejectedKind = "POSITION",
         )
         val report = DiagnosticsReport.build(snapshot.copy(location = location))
 
@@ -119,6 +122,9 @@ class DiagnosticsReportTest {
         assertTrue(report.contains("Last successful publish: 16:57:13"))
         assertTrue(report.contains("Pending location: No"))
         assertTrue(report.contains("Relay: Reachable"))
+        assertTrue(report.contains("Ordering rejections: 2"))
+        assertTrue(report.contains("Last ordering rejection: 16:57:20"))
+        assertTrue(report.contains("Last ordering rejection kind: POSITION"))
         assertTrue(report.contains("Device ID: hearthlane-ab12cd34"))
         assertTrue(report.contains("Device nickname: Meu celular"))
     }

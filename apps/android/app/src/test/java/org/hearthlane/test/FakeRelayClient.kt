@@ -3,6 +3,7 @@ package org.hearthlane.test
 import org.hearthlane.core.relay.DeviceInfo
 import org.hearthlane.core.relay.DeviceLocation
 import org.hearthlane.core.relay.RelayClient
+import org.hearthlane.core.relay.RelayOrderingRejectedException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -20,6 +21,18 @@ class FakeRelayClient : RelayClient {
     /** When true, [publishLocation] throws, mimicking a relay outage. */
     var failPublish = false
 
+    /**
+     * Mimics the relay ordering guard: when set, a publish whose
+     * `recordedAtEpochMs` is at or below this value is rejected with the
+     * permanent ordering rejection (as if the relay already stored a newer
+     * position). Null disables the guard.
+     */
+    var orderingRejectAtOrBelowEpochMs: Long? = null
+
+    /** Number of publish attempts received (including rejected ones). */
+    var publishAttempts = 0
+        private set
+
     /** Status returned by [publishLocation] on success. */
     var publishStatus: Int = 204
 
@@ -32,8 +45,14 @@ class FakeRelayClient : RelayClient {
 
     override suspend fun publishLocation(deviceId: String, location: DeviceLocation): Int =
         mutex.withLock {
+            publishAttempts++
             if (failPublish) {
                 throw java.io.IOException("relay unreachable")
+            }
+            val recordedAt = location.recordedAtEpochMs
+            val threshold = orderingRejectAtOrBelowEpochMs
+            if (recordedAt != null && threshold != null && recordedAt <= threshold) {
+                throw RelayOrderingRejectedException("recordedAtEpochMs_out_of_order")
             }
             locations[deviceId] = location.copy(publishedAtEpochMs = System.currentTimeMillis())
             publishStatus

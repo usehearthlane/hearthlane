@@ -50,6 +50,10 @@ data class LocationDiagnosticsSnapshot(
     val presenceCount: Int = 0,
     val lastPresenceAt: String? = null,
     val lastPresenceDecision: String? = null,
+    /** Permanent relay ordering rejections (out-of-order recordedAt). */
+    val orderingRejections: Int = 0,
+    val lastOrderingRejectedAt: String? = null,
+    val lastOrderingRejectedKind: String? = null,
     val acquisitionProviders: String = "none",
     val gpsInFlight: String = "No",
     val lastGpsRequest: String? = null,
@@ -135,6 +139,9 @@ fun buildLocationDiagnosticsSnapshot(
     presenceCount = publishing.presenceCount,
     lastPresenceAt = publishing.lastPresenceAtMs?.let(::formatUptime),
     lastPresenceDecision = publishing.lastPresenceDecision,
+    orderingRejections = publishing.orderingRejectedCount,
+    lastOrderingRejectedAt = timeLabel(publishing.lastOrderingRejectedAtMs),
+    lastOrderingRejectedKind = publishing.lastOrderingRejectedKind,
     acquisitionProviders = acquisition.registeredProviders.joinToString(",").ifBlank { "none" },
     gpsInFlight = yesNo(acquisition.gpsInFlight),
     lastGpsRequest = acquisition.lastGpsRequestReason?.let { reason ->

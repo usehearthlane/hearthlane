@@ -99,6 +99,23 @@ internal data class MachineState(
     val lastNetworkAttemptAtMs: Long? = null,
     val lastNetworkSuccessAtMs: Long? = null,
     val lastPresenceAtMs: Long? = null,
+    /**
+     * Highest `recordedAtEpochMs` the relay has rejected as out of order (plus
+     * the client-side ordering guard). Any fix at or older than this floor is
+     * rejected locally, so a rejected fix is never re-sent at the same timestamp
+     * and the pipeline does not loop on a stale position. Cleared when a
+     * position is published successfully.
+     */
+    val orderingFloorRecordedAtMs: Long? = null,
+    /**
+     * True after an ordering rejection: the relay holds a newer position, so
+     * re-sending the stored presence would also be stale. Presence is deferred
+     * until a newer position is published successfully. Never a transport
+     * failure signal.
+     */
+    val presenceSuppressed: Boolean = false,
+    /** Permanent ordering rejections observed (never counted as failures). */
+    val orderingRejectedCount: Int = 0,
     val publishCount: Int = 0,
     val presenceCount: Int = 0,
     val lastDecision: PublishDecisionReason? = null,
@@ -131,7 +148,7 @@ internal sealed interface MachineCommand {
     data class ModeChanged(val mode: PublisherMode) : MachineCommand
 }
 
-internal enum class PublishOutcome { SUCCESS, FAILURE }
+internal enum class PublishOutcome { SUCCESS, FAILURE, ORDERING_REJECTED }
 
 internal enum class PublishKind { POSITION, PRESENCE }
 
@@ -302,6 +319,10 @@ internal class LocationPublisherMachine(
                     lastFailureAtMs = null,
                     lastNetworkAttemptAtMs = nowMs,
                     lastNetworkSuccessAtMs = nowMs,
+                    // A newer position is now stored at the relay, so any stale
+                    // ordering floor is obsolete and presence is meaningful again.
+                    orderingFloorRecordedAtMs = null,
+                    presenceSuppressed = false,
                     publishCount = state.publishCount + 1,
                 ),
                 emptyList(),
@@ -315,10 +336,43 @@ internal class LocationPublisherMachine(
                 lastNetworkAttemptAtMs = nowMs,
                 lastNetworkSuccessAtMs = nowMs,
                 lastPresenceAtMs = nowMs,
+                presenceSuppressed = false,
                 presenceCount = state.presenceCount + 1,
             ),
             emptyList(),
         )
+        command.outcome == PublishOutcome.ORDERING_REJECTED -> {
+            // A permanent, per-fix rejection: the relay is reachable and simply
+            // holds a newer position. It MUST NOT advance backoff, count as a
+            // failure, clear the pending slot via success, or be retried.
+            val rejectedRecordedAtMs = when (command.kind) {
+                PublishKind.POSITION -> state.pending?.fix?.recordedAtEpochMs
+                PublishKind.PRESENCE -> state.lastPublished?.recordedAtEpochMs
+            }
+            val floor = listOfNotNull(state.orderingFloorRecordedAtMs, rejectedRecordedAtMs).maxOrNull()
+            MachineTransition(
+                state = state.copy(
+                    // Drop the rejected position so the machine cannot publish it
+                    // again; a newer accepted fix replaces the empty slot.
+                    pending = if (command.kind == PublishKind.POSITION) null else state.pending,
+                    orderingFloorRecordedAtMs = floor,
+                    presenceSuppressed = true,
+                    orderingRejectedCount = state.orderingRejectedCount + 1,
+                    lastNetworkAttemptAtMs = nowMs,
+                    lastDecision = if (command.kind == PublishKind.POSITION) {
+                        PublishDecisionReason.ORDERING_REJECTED
+                    } else {
+                        state.lastDecision
+                    },
+                    lastPresenceDecision = if (command.kind == PublishKind.PRESENCE) {
+                        PublishDecisionReason.ORDERING_REJECTED
+                    } else {
+                        state.lastPresenceDecision
+                    },
+                ),
+                emptyList(),
+            )
+        }
         else -> {
             val attempt = state.consecutiveFailures + 1
             MachineTransition(
@@ -341,6 +395,10 @@ internal class LocationPublisherMachine(
     private fun assessFix(state: MachineState, fix: PositionFix, nowMs: Long): FixAssessment {
         val published = state.lastPublished
         if (published != null && fix.recordedAtEpochMs < published.recordedAtEpochMs) {
+            return FixAssessment.rejected(FixDecisionReason.REJECTED_ORDERING)
+        }
+        val floor = state.orderingFloorRecordedAtMs
+        if (floor != null && fix.recordedAtEpochMs <= floor) {
             return FixAssessment.rejected(FixDecisionReason.REJECTED_ORDERING)
         }
         if (!LocationPolicy.isFresh(fix.ageAtReadMs)) {
@@ -408,6 +466,15 @@ internal class LocationPublisherMachine(
         }
         val published = state.lastPublished
         if (published != null && pending.fix.recordedAtEpochMs < published.recordedAtEpochMs) {
+            return PublishDecision(
+                false,
+                PublishDecisionReason.ORDERING_REJECTED,
+                sinceLastAttemptMs = sinceAttempt,
+                sinceLastSuccessMs = sinceSuccess,
+            )
+        }
+        val floor = state.orderingFloorRecordedAtMs
+        if (floor != null && pending.fix.recordedAtEpochMs <= floor) {
             return PublishDecision(
                 false,
                 PublishDecisionReason.ORDERING_REJECTED,
@@ -499,6 +566,9 @@ internal class LocationPublisherMachine(
     private fun assessPresence(state: MachineState, nowMs: Long): PublishDecision {
         val published = state.lastPublished
             ?: return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
+        if (state.presenceSuppressed) {
+            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
+        }
         val backoff = state.backoffUntilMs
         if (backoff != null && nowMs < backoff) {
             return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)

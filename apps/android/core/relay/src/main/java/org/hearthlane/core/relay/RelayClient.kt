@@ -4,7 +4,19 @@ import org.hearthlane.core.connectivity.HttpBytesResult
 import java.io.IOException
 
 /** Raised by the HTTP relay client on a non-2xx response. */
-class RelayException(message: String) : IOException(message)
+open class RelayException(message: String) : IOException(message)
+
+/**
+ * Raised when the relay permanently rejects a location publish because its
+ * `recordedAtEpochMs` is strictly older than the stored one
+ * (`409 Conflict` with `recordedAtEpochMs_out_of_order`).
+ *
+ * This is a permanent rejection of that specific fix, NOT a transport failure:
+ * the request reached the relay and was understood. Callers must not apply
+ * transport backoff or count it as an outage; they should discard the rejected
+ * fix and wait for a newer one.
+ */
+class RelayOrderingRejectedException(message: String) : RelayException(message)
 
 /**
  * The data operations the app performs against the relay contract.
@@ -17,7 +29,9 @@ interface RelayClient {
     /**
      * Replaces the relay's stored location for [deviceId] (never a history)
      * and returns the HTTP status code of the response (200/201/204 on
-     * success). Throws [RelayException] on a non-2xx response.
+     * success). Throws [RelayOrderingRejectedException] when the relay rejects
+     * the fix as out of order, or [RelayException] on any other non-2xx
+     * response.
      */
     suspend fun publishLocation(deviceId: String, location: DeviceLocation): Int
 
@@ -65,6 +79,15 @@ class HttpRelayClient(
             ),
         )
         if (response.statusCode !in 200..299) {
+            if (
+                response.statusCode == 409 &&
+                RelayContractJson.parseError(response.body.toString(Charsets.UTF_8)) ==
+                ORDERING_REJECTED_ERROR
+            ) {
+                throw RelayOrderingRejectedException(
+                    "publish location rejected: $ORDERING_REJECTED_ERROR",
+                )
+            }
             throw RelayException("publish location failed: HTTP ${response.statusCode}")
         }
         return response.statusCode
@@ -122,5 +145,8 @@ class HttpRelayClient(
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 10_000L
         const val JSON_CONTENT_TYPE = "application/json"
+
+        /** Contract error returned by the relay on a `409` ordering rejection. */
+        const val ORDERING_REJECTED_ERROR = "recordedAtEpochMs_out_of_order"
     }
 }

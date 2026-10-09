@@ -48,6 +48,9 @@ class LocationDiagnosticsTest {
         presenceCount: Int = 0,
         lastPresenceAtMs: Long? = null,
         lastPresenceDecision: String? = null,
+        orderingRejectedCount: Int = 0,
+        lastOrderingRejectedAtMs: Long? = null,
+        lastOrderingRejectedKind: String? = null,
         acquisition: AcquisitionDiagnosticsMonitor.State = AcquisitionDiagnosticsMonitor.State(),
         tsnet: TsnetLifecycleMonitor.State = TsnetLifecycleMonitor.State(),
         relay: RelayConnection? = RelayConnection.Connected(RelayTransportKind.LOCAL),
@@ -77,6 +80,9 @@ class LocationDiagnosticsTest {
             presenceCount = presenceCount,
             lastPresenceAtMs = lastPresenceAtMs,
             lastPresenceDecision = lastPresenceDecision,
+            orderingRejectedCount = orderingRejectedCount,
+            lastOrderingRejectedAtMs = lastOrderingRejectedAtMs,
+            lastOrderingRejectedKind = lastOrderingRejectedKind,
         ),
         relay = relay,
         deviceId = deviceId,
@@ -323,6 +329,27 @@ class LocationDiagnosticsTest {
         assertEquals("none", snapshot().backoff)
         assertNull(snapshot().lastFixDecision)
         assertNull(snapshot().lastPresenceAt)
+    }
+
+    @Test
+    fun `ordering rejections are reported without leaking coordinates`() {
+        val result = snapshot(
+            orderingRejectedCount = 3,
+            lastOrderingRejectedAtMs = 1_700_000_000_000L,
+            lastOrderingRejectedKind = "POSITION",
+        )
+
+        assertEquals(3, result.orderingRejections)
+        assertTrue(
+            "the rejection time is a wall-clock HH:mm:ss label",
+            result.lastOrderingRejectedAt?.matches(Regex("""\d{2}:\d{2}:\d{2}""")) == true,
+        )
+        assertEquals("POSITION", result.lastOrderingRejectedKind)
+
+        val none = snapshot()
+        assertEquals(0, none.orderingRejections)
+        assertNull(none.lastOrderingRejectedAt)
+        assertNull(none.lastOrderingRejectedKind)
     }
 
     @Test

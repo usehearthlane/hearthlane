@@ -10,6 +10,7 @@ import org.hearthlane.core.relay.RelayConfig
 import org.hearthlane.core.relay.RelayConnection
 import org.hearthlane.core.relay.RelayConnectionManager
 import org.hearthlane.core.relay.RelayException
+import org.hearthlane.core.relay.RelayOrderingRejectedException
 import org.hearthlane.core.relay.RelayTransportKind
 import org.hearthlane.core.relay.TailscaleRelayTransport
 import org.hearthlane.core.relay.relayHttpTransportFor
@@ -87,6 +88,11 @@ internal class RelayPublishSession(
             )
             return status
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: RelayOrderingRejectedException) {
+            // A permanent per-fix rejection, not an outage: do not count it as a
+            // publish failure nor emit the failure event. The publisher turns it
+            // into an ordering rejection and applies no transport backoff.
             throw e
         } catch (e: Exception) {
             lifecycle.onPublishFailure(lastTransport?.name)

@@ -734,4 +734,130 @@ class LocationPublisherMachineTest {
         assertEquals(160_000L, transition.state.backoffUntilMs)
         assertEquals("no presence success was recorded", 0, transition.state.presenceCount)
     }
+
+    // --------------------------------------------- ORDERING REJECTION (409)
+
+    @Test
+    fun `position ordering rejection drops the pending without any backoff`() {
+        val pending = PendingFix(fix(latitude = 2.0, recordedAt = 2L), arrivedAtMs = 0L)
+        val state = MachineState(pending = pending, lastPublished = published(recordedAt = 1L))
+
+        val transition = machine.step(
+            state,
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.POSITION),
+            nowMs = 50_000L,
+        )
+
+        assertTrue("the rejected fix must be discarded", transition.state.pending == null)
+        assertEquals("no failure is counted", 0, transition.state.consecutiveFailures)
+        assertNull("no transport backoff is armed", transition.state.backoffUntilMs)
+        assertNull("no failure timestamp is recorded", transition.state.lastFailureAtMs)
+        assertEquals("the published position is untouched", 1L, transition.state.lastPublished!!.recordedAtEpochMs)
+        assertEquals("no publish is counted", 0, transition.state.publishCount)
+        assertEquals(1, transition.state.orderingRejectedCount)
+        assertEquals("the rejected recordedAt becomes the ordering floor", 2L, transition.state.orderingFloorRecordedAtMs)
+        assertTrue("presence is suppressed while the relay is ahead", transition.state.presenceSuppressed)
+        assertEquals(PublishDecisionReason.ORDERING_REJECTED, transition.state.lastDecision)
+    }
+
+    @Test
+    fun `a fix at or below the ordering floor is rejected locally`() {
+        val state = MachineState(
+            lastPublished = published(recordedAt = 1L),
+            orderingFloorRecordedAtMs = 5L,
+        )
+
+        val atFloor = machine.step(state, MachineCommand.Fix(fix(recordedAt = 5L)), nowMs = 10_000L)
+        assertEquals(FixDecisionReason.REJECTED_ORDERING, atFloor.state.lastFixDecision)
+        assertNull(atFloor.state.pending)
+        assertTrue(atFloor.actions.isEmpty())
+
+        val above = machine.step(state, MachineCommand.Fix(fix(recordedAt = 6L)), nowMs = 10_000L)
+        assertEquals(FixDecisionReason.ACCEPTED_EMPTY, above.state.lastFixDecision)
+        assertEquals(6L, above.state.pending!!.fix.recordedAtEpochMs)
+    }
+
+    @Test
+    fun `a newer fix after an ordering rejection is publishable`() {
+        val state = MachineState(
+            lastPublished = published(recordedAt = 1L, publishedAtMs = 0L),
+            orderingFloorRecordedAtMs = 2L,
+            presenceSuppressed = true,
+            lastNetworkSuccessAtMs = 0L,
+        )
+
+        val transition = machine.step(
+            state,
+            MachineCommand.Fix(fix(latitude = 3.0, recordedAt = 3L)),
+            nowMs = 40_000L,
+        )
+
+        assertPublishesPosition(transition, PublishDecisionReason.MOVEMENT)
+    }
+
+    @Test
+    fun `position success clears the ordering floor and re-enables presence`() {
+        val pending = PendingFix(fix(latitude = 2.0, recordedAt = 3L), arrivedAtMs = 0L)
+        val state = MachineState(
+            pending = pending,
+            lastPublished = published(recordedAt = 1L),
+            orderingFloorRecordedAtMs = 2L,
+            presenceSuppressed = true,
+        )
+
+        val transition = machine.step(
+            state,
+            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.POSITION),
+            nowMs = 50_000L,
+        )
+
+        assertNull(transition.state.orderingFloorRecordedAtMs)
+        assertFalse(transition.state.presenceSuppressed)
+        assertEquals(3L, transition.state.lastPublished!!.recordedAtEpochMs)
+    }
+
+    @Test
+    fun `presence ordering rejection does not backoff and suppresses presence`() {
+        val state = MachineState(
+            lastPublished = published(recordedAt = 1L),
+            lastNetworkAttemptAtMs = 0L,
+            lastNetworkSuccessAtMs = 0L,
+        )
+
+        val rejected = machine.step(
+            state,
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.PRESENCE),
+            nowMs = 600_000L,
+        )
+
+        assertEquals(0, rejected.state.consecutiveFailures)
+        assertNull(rejected.state.backoffUntilMs)
+        assertTrue(rejected.state.presenceSuppressed)
+        assertEquals(1, rejected.state.orderingRejectedCount)
+        assertEquals("the stored presence timestamp becomes the floor", 1L, rejected.state.orderingFloorRecordedAtMs)
+        assertEquals(PublishDecisionReason.ORDERING_REJECTED, rejected.state.lastPresenceDecision)
+        assertEquals("no presence success was recorded", 0, rejected.state.presenceCount)
+
+        // The suppressed heartbeat is never retried, even long after the interval.
+        val later = machine.step(rejected.state, MachineCommand.Tick, nowMs = 3_600_000L)
+        assertTrue("suppressed presence must not be attempted", later.actions.isEmpty())
+        assertEquals(PublishDecisionReason.PRESENCE_NOT_DUE, later.state.lastPresenceDecision)
+    }
+
+    @Test
+    fun `a repeated rejection keeps the highest ordering floor`() {
+        val first = machine.step(
+            MachineState(pending = PendingFix(fix(recordedAt = 2L), arrivedAtMs = 0L)),
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.POSITION),
+            nowMs = 10_000L,
+        )
+        val second = machine.step(
+            first.state.copy(pending = PendingFix(fix(recordedAt = 8L), arrivedAtMs = 0L)),
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.POSITION),
+            nowMs = 20_000L,
+        )
+
+        assertEquals(8L, second.state.orderingFloorRecordedAtMs)
+        assertEquals(2, second.state.orderingRejectedCount)
+    }
 }

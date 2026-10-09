@@ -56,6 +56,39 @@ Do not reproduce the Frigate administration UI.
 
 Do not introduce generic service discovery merely to support this work.
 
+## Location (Relay-backed)
+
+Family location is implemented on top of the private Hearthlane Relay. The
+implementation reference is `docs/LOCATION.md`; the Relay contract is documented
+in `services/relay/README.md` and `contracts/relay/`.
+
+Status:
+
+- Location V2 is implemented and covered by unit tests.
+- Physical movement validation (real walking/driving) is **pending** — this is
+  the outstanding Phase 4.5E acceptance step. Do not claim it passed.
+
+Key rules:
+
+- Location is personal data. Never log or report coordinates, payloads or
+  private endpoints.
+- The Relay keeps only the last known location; do not build a local history.
+- Preserve the transparent LOCAL -> Tailscale behavior and the privacy-safe
+  Diagnostics contract (counts/timestamps/enums only).
+- A `409 Conflict` with `recordedAtEpochMs_out_of_order` is a permanent
+  per-fix ordering rejection, not a transport failure: the publisher discards
+  the stale fix, applies no backoff, and waits for a newer eligible fix. Never
+  classify other `409` responses as ordering rejections, and never change the
+  Relay contract unilaterally.
+
+Build and test commands:
+
+```text
+cd apps/android
+./gradlew test lint :app:assembleDebug
+./gradlew :app:assembleUatDebug
+```
+
 ## Product Vision
 
 Hearthlane will eventually provide private access to:

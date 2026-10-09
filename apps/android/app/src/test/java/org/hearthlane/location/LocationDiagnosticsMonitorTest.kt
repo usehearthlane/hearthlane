@@ -58,6 +58,9 @@ class LocationDiagnosticsMonitorTest {
             presenceCount = 1,
             lastPresenceAtMs = 500_000L,
             lastPresenceDecision = PublishDecisionReason.PRESENCE.name,
+            orderingRejectedCount = 2,
+            lastOrderingRejectedAtMs = 1_700_000_000_500L,
+            lastOrderingRejectedKind = "POSITION",
         )
 
         LocationDiagnosticsMonitor.onPublisherState(publisherState)
@@ -79,6 +82,9 @@ class LocationDiagnosticsMonitorTest {
         assertEquals(1, state.presenceCount)
         assertEquals(500_000L, state.lastPresenceAtMs)
         assertEquals(PublishDecisionReason.PRESENCE.name, state.lastPresenceDecision)
+        assertEquals(2, state.orderingRejectedCount)
+        assertEquals(1_700_000_000_500L, state.lastOrderingRejectedAtMs)
+        assertEquals("POSITION", state.lastOrderingRejectedKind)
     }
 
     @Test
