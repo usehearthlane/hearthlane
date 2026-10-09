@@ -1,0 +1,33 @@
+# OS / editor
+.DS_Store
+.idea/
+*.iml
+
+# Local diagnostic captures, UAT backups and device logs (never commit)
+artifacts/
+*.tar
+hearthlane-*.log
+hearthlane-*.txt
+adb-logcat.txt
+crash.txt
+log.txt
+
+# Secrets and local environment (never commit)
+.env
+.ssh/
+.vault_pass/
+*.jks
+*.keystore
+local.properties
+
+# Build and tool caches
+.cache/
+.tmp/
+.gradle/
+build/
+**/build/
+.kotlin/
+.go/
+go-patched/
+node_modules/
+**/node_modules/
