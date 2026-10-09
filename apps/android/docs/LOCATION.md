@@ -8,9 +8,17 @@ and `docs/PLAN.md` (project/technical history).
 ## Status
 
 - Implemented and covered by unit tests.
-- Physical movement validation (walking/driving with real position changes) is
-  **pending** — this is the outstanding Phase 4.5E acceptance work.
-- Not validated on physical devices for real movement; do not claim otherwise.
+- Phase 4.5E map interactions (tap-to-select, empty-map/pan deselect,
+  pinch-preserved selection, follow-device camera) are physically validated and
+  published (commit `dbbce51`); do not regress them.
+- Phase 6B: real-time map updates are now driven by Relay Server-Sent Events
+  (`GET /events`). The 30-second periodic map polling has been removed. SSE is
+  implemented and unit/integration tested on loopback, but has **not** been
+  physically validated over Tailscale or Nginx Proxy Manager; do not claim it is
+  validated on those paths.
+- The Relay `GET /events` endpoint is **not deployed**. The current production
+  Relay does not serve `/events`, so the SSE-only Android map updates are
+  **incompatible** with the deployed Relay until it is updated and deployed.
 
 ## Components
 
@@ -23,6 +31,9 @@ LocationForegroundService (FGS, type location)
 
 LocationsScreen / LocationsMapView
   ├── LocationsQuery                (relay last-known query + freshness)
+  ├── MapActiveQueryController      (event-driven GET, no periodic polling)
+  ├── SseLocationRefreshController  (SSE session, reconnect/backoff, sync signals)
+  │       └── RelaySseClient        (core/relay GET /events parser + stream)
   ├── LocationsActiveSession        (STARTED-lifecycle active/inactive)
   ├── RelayConnectionController     (relay probe + network recovery)
   ├── CameraFollowTracker           (follow-device camera)
@@ -70,13 +81,56 @@ policy and a publish-policy machine:
 - The filtered transition is fanned out process-wide through
   `NetworkTransitionMonitor` (`location/NetworkTransitionMonitor.kt`) and
   consumed by `RelayConnectionController`, which re-probes the relay
-  LOCAL-first/Tailscale-fallback and refreshes the map immediately instead of
-  waiting for the next poll.
+  LOCAL-first/Tailscale-fallback; a successful probe restarts the SSE session on
+  the winning transport, which resynchronizes the map instead of waiting for a
+  periodic poll.
 - `probeInFlight` coalesces concurrent re-probes, so duplicate callbacks never
   double-start the embedded node. A cancelled probe (foreground teardown) is
   never reported as a failure.
 - Diagnostics record a privacy-safe probe summary (reason, previous/selected
   transport, success, elapsed, transport-changed) only.
+
+## Real-time map updates (Server-Sent Events)
+
+The Locations map is refreshed by a Relay Server-Sent Events session instead of
+a 30-second periodic network poll.
+
+- **Endpoint**: `GET /events`, `text/event-stream`, consumed by
+  `core/relay/RelaySseClient`. The event contract is
+  `event: location.updated` / `data: {"deviceId":"..."}`; **no coordinates**,
+  accuracy, provider or timestamps travel over the stream — an event is only a
+  notification to refresh through the existing GET contract.
+- **Synchronization order**: the session opens the stream, waits for the Relay's
+  `: connected` comment (the subscription is active), then performs the initial
+  full GET (`MapQueryReason.INITIAL`). Subsequent `location.updated` events
+  request conflated refreshes (`MapQueryReason.SSE_EVENT`). Events that arrive
+  while a GET is running are never lost: they collapse into exactly one
+  follow-up GET, so the client always eventually observes the latest committed
+  Relay state.
+- **No periodic polling**: `MapActiveQueryController` runs one serialized GET
+  per request and never runs GETs concurrently or on a timer. The local
+  AVAILABLE / STALE / UNKNOWN freshness aging ticker is independent and kept.
+- **Reconnection**: `SseLocationRefreshController` reconnects automatically with
+  bounded exponential backoff + jitter when the stream ends, when no transport
+  is available yet, or when a relay probe reports a transport change/recovery.
+  Every successful reconnection performs a full GET resync (there is no
+  `Last-Event-ID` replay).
+- **Keepalive and stall detection**: the Relay sends a `: keepalive` comment
+  about every 20 s. `RelaySseClient` treats any byte (including keepalives) as
+  activity and closes/restarts a stream that stays silent beyond the inactivity
+  timeout (default 60 s). A normal quiet interval without `location.updated`
+  events is **not** a failure.
+- **Lifecycle**: the session exists only while Locations is STARTED. Leaving the
+  screen cancels the stream (closing the underlying HTTP response, which
+  interrupts a blocked read on both `HttpURLConnection` and tsnet), pending
+  retries and the query loop. Background location publishing is unaffected.
+- **Transport**: the stream reuses the same LOCAL / Tailscale routing as the GET
+  and PUT paths (`relayStreamGetterFor`); it never falls back to a different
+  network path. `HttpURLConnection.close()` and the tsnet stream `close()` both
+  interrupt a blocked read, so cancellation is honored on both paths.
+- **Diagnostics**: `SseDiagnosticsMonitor` records connection state, active
+  transport, last connect/keepalive/event times, reconnect count and reason,
+  and sync/error counts (see `diagnostics/LocationDiagnostics.kt`).
 
 ## Acquisition diagnostics
 
@@ -146,9 +200,9 @@ policy and a publish-policy machine:
 
 ## Relay contract usage
 
-- The app publishes its own location and queries last-known locations and
-  nicknames through the Relay HTTP contract (see `services/relay/README.md` and
-  `contracts/relay/`).
+- The app publishes its own location, queries last-known locations and
+  nicknames, and subscribes to `GET /events` through the Relay HTTP contract
+  (see `services/relay/README.md` and `contracts/relay/`).
 - The Relay rejects a publish whose `recordedAtEpochMs` is strictly older than
   the stored one with `409 Conflict` (`recordedAtEpochMs_out_of_order`); equal
   timestamps are accepted as heartbeats that preserve the stored position.
@@ -181,6 +235,12 @@ Relevant unit tests live under `app/src/test/java/org/hearthlane/`:
 `location/AcquisitionPolicyTest`, `location/LocationPublisherMachineTest`,
 `location/LocationsQueryTest`, `ui/locations/CameraFollowTrackerTest`,
 `ui/locations/LocationDetailFormatTest`, `diagnostics/LocationDiagnosticsTest`.
+SSE tests: `core/relay/.../SseProtocolTest`, `core/relay/.../RelaySseClientTest`
+(parsing, partial reads, closure, status, stall, cancellation),
+`location/SseBackoffTest`, `location/SseLocationRefreshControllerTest`
+(initial sync, reconnect/backoff, transport reset, no duplicate sessions),
+`location/MapActiveQueryControllerTest` (event-driven, coalescing, no periodic
+polling) and `location/SseMapSyncIntegrationTest` (session + query wiring).
 
 ## Cross-component integration test
 
@@ -190,7 +250,9 @@ exercises the real Android relay client (and the real
 Hearthlane Relay process with disposable state. It covers the ordering guard,
 the exact `409` contract error, heartbeat semantics, transaction/persistence
 failure, restart durability, and the publisher's no-backoff/stale-suppression
-behavior.
+behavior. It also opens the real `GET /events` SSE stream with the real Android
+client, publishes a location, observes the `location.updated` notification,
+resyncs through GET, and asserts that a heartbeat-only update emits no event.
 
 It is opt-in so the normal unit-test run stays independent of the Go toolchain:
 without `HEARTHLANE_RELAY_BIN` the relay-dependent tests are skipped by JUnit

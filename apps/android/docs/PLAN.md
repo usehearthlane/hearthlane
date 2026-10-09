@@ -284,8 +284,8 @@ of the repository consolidation, without rewriting the historical entries above.
   network recovery, acquisition diagnostics, foreground/background lifecycle,
   historical markers, follow-device camera and native Navigate chooser) is
   implemented and covered by unit tests. See `docs/LOCATION.md`.
-- Phase 4.5E: physical movement validation on real devices is **pending**; the
-  feature must not be described as movement-validated until it is performed.
+- Phase 4.5E map interactions (tap-to-select, deselect, follow-device camera,
+  pinch behavior) are physically validated and published (commit `dbbce51`).
 - Relay Phase 5/5.1 (strict `recordedAtEpochMs` ordering, heartbeat-only equal
   timestamps, `409 Conflict` rejection, transactional JSON persistence) is
   implemented and tested locally. It is **not deployed**; relay production
@@ -295,7 +295,8 @@ of the repository consolidation, without rewriting the historical entries above.
   suppressed, newer fixes resume normally). Compatibility between the Android
   HTTP client and the Go relay is validated by a cross-component integration
   test (`RelayCrossComponentIntegrationTest`, opt-in via
-  `HEARTHLANE_RELAY_BIN`); physical movement validation remains pending.
+  `HEARTHLANE_RELAY_BIN`). The Phase 6 SSE path has **not** been physically
+  validated over Tailscale/NPM, and `GET /events` is not yet deployed.
 - Production relay deployment migration is a separate, non-authorized
   operation; `state.json` must be backed up and the existing Compose
   project/volume identity confirmed before any migration.
@@ -308,16 +309,55 @@ and deployment work explicit.
 
 ---
 
-### Backlog — Real-time map updates via Server-Sent Events
+### Real-time map updates via Server-Sent Events
 
-Status: **BACKLOG** (not implemented).
+Status: **IMPLEMENTED — not deployed; physical validation pending.** The Android
+client integration (Phase 6B) now consumes the Relay SSE stream and the
+30-second map polling has been removed. Unit and loopback cross-component
+integration tests pass; the flow has **not** yet been validated on physical
+devices over Tailscale or Nginx Proxy Manager. The Relay `GET /events` endpoint
+is **not deployed** — the current production Relay does not serve it, so the
+SSE-only map updates are incompatible with the deployed Relay until it is
+updated. Phase 4.5E map interactions are separately physically validated and
+published.
 
-Scope:
+Android side (Phase 6B), implemented and unit/integration tested:
 
-- Relay-to-Android event notifications.
-- Active only while Locations is visible.
-- Initial GET and GET after reconnection.
-- Preserve existing HTTP PUT/GET.
-- Evaluate reduction of 30-second polling.
+- `core/relay/RelaySseClient` parses `GET /events` (comments, keepalives,
+  `location.updated`, unknown/malformed frames, partial reads, closure,
+  non-200, cancellation, inactivity/stall detection).
+- `location/SseLocationRefreshController` owns the session: initial full GET
+  after `: connected`, one conflated GET per `location.updated`, automatic
+  reconnect with bounded exponential backoff + jitter, and a full GET resync
+  after every reconnection.
+- `location/MapActiveQueryController` is now event-driven; the 30-second
+  network poll is gone. The local freshness aging ticker is preserved.
+- The session lives only while Locations is STARTED; leaving the screen cancels
+  the stream, retries and GETs. `SseDiagnosticsMonitor` exposes privacy-safe
+  connection/sync diagnostics.
+
+Relay side (Phase 6A), implemented and tested locally:
+
+- `GET /events` Server-Sent Events endpoint (notification-only).
+- Event contract: `event: location.updated` with `data: {"deviceId":"<device-id>"}`.
+- No coordinates, accuracy, provider or timestamps are sent over the stream.
+- Events are published only after validation, ordering acceptance, persistence
+  and commit. No event is sent for `409` ordering rejections, invalid requests,
+  persistence failures or heartbeat-only updates.
+- In-memory broker with bounded per-subscriber queues; slow subscribers are
+  disconnected and must reconnect. No durable queue, no replay, no
+  `Last-Event-ID`.
+- `~20s` SSE comment keepalives and an initial `: connected` comment.
+- Designed for LAN, Tailscale/tsnet and Nginx Proxy Manager, but **not yet
+  physically validated** on any of them.
+
+Android integration (still pending):
+
+- Connect to `/events` only while Locations is visible.
+- Establish the SSE subscription, confirm the stream is active, then perform an
+  initial full GET synchronization, then process `location.updated` events.
+- After every reconnection, repeat the full GET sync (SSE events are ephemeral).
+- Preserve existing HTTP PUT/GET behavior.
+- Evaluate reduction of the 30-second polling.
 - Measure latency, battery and reliability.
 - Validate Tailscale and Nginx Proxy Manager.

@@ -65,8 +65,17 @@ in `services/relay/README.md` and `contracts/relay/`.
 Status:
 
 - Location V2 is implemented and covered by unit tests.
-- Physical movement validation (real walking/driving) is **pending** — this is
-  the outstanding Phase 4.5E acceptance step. Do not claim it passed.
+- Phase 4.5E map interactions (tap-to-select, deselect, follow-device camera,
+  pinch behavior) are physically validated and published (commit `dbbce51`); do
+  not regress them.
+- Phase 6B: the Locations map is refreshed by Relay Server-Sent Events
+  (`GET /events`); the 30-second periodic map polling has been removed. The SSE
+  path is unit/integration tested on loopback but **not** physically validated
+  over Tailscale or Nginx Proxy Manager — do not claim it is.
+- The Relay `GET /events` endpoint is **not deployed**: the current production
+  Relay does not serve it, so the SSE-only map updates are incompatible with the
+  deployed Relay until it is updated. Do not restore periodic polling as a
+  workaround.
 
 Key rules:
 
@@ -75,6 +84,10 @@ Key rules:
 - The Relay keeps only the last known location; do not build a local history.
 - Preserve the transparent LOCAL -> Tailscale behavior and the privacy-safe
   Diagnostics contract (counts/timestamps/enums only).
+- The SSE stream is notification-only (deviceId, no coordinates). Preserve the
+  synchronization order: subscribe, confirm `: connected`, full GET, then
+  process `location.updated`; resync after every reconnection. Never keep a
+  periodic network poll as a silent fallback.
 - A `409 Conflict` with `recordedAtEpochMs_out_of_order` is a permanent
   per-fix ordering rejection, not a transport failure: the publisher discards
   the stale fix, applies no backoff, and waits for a newer eligible fix. Never

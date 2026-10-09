@@ -186,11 +186,18 @@ performed from this repository automatically.
 - Android — Location V2 (network recovery, acquisition diagnostics,
   foreground/background lifecycle, historical markers, follow-device camera,
   native Navigate chooser, and Relay `409` out-of-order handling) implemented
-  and covered by unit tests. Physical movement validation is still pending
-  (Phase 4.5E).
+  and covered by unit tests. Phase 4.5E map interactions are physically
+  validated and published.
+- Android — Phase 6B real-time map updates now use Relay Server-Sent Events
+  (`GET /events`); the 30-second periodic map polling was removed. The SSE path
+  is not physically validated over Tailscale/Nginx Proxy Manager.
 - Relay — Phase 5/5.1 (strict location ordering, heartbeat-only equal
   timestamps, HTTP 409 rejection, transactional JSON persistence) implemented
   and tested locally. Not yet deployed.
+- Relay — Phase 6A SSE (`GET /events`) implemented and tested locally. Not yet
+  deployed; the current production Relay does not serve `/events`, so the
+  SSE-only Android map updates are incompatible with it until the Relay is
+  updated.
 - Relay — production deployment migration to Proxmox is pending and not
   authorized.
 

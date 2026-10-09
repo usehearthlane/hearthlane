@@ -10,7 +10,7 @@ O projeto é **independente** do repositório do Hearthlane. O Hearthlane é ape
 
 ## Estado atual
 
-Servidor mínimo **implementado** (Fase 1), também com persistência (Fase 2), decisão de trust boundary: MVP sem autenticação própria (Fase 3) e testes (Fase 4). Arquivos de deploy Docker/Compose criados em `deploy/` (Fase 5). O relay é escrito em Go usando apenas a biblioteca padrão: `net/http`, `encoding/json`, `os`, `sync`, `time`. Pendente: deploy real no homelab e Fase 6 (integração Hearthlane).
+Servidor mínimo **implementado** (Fase 1), também com persistência (Fase 2), decisão de trust boundary: MVP sem autenticação própria (Fase 3) e testes (Fase 4). Arquivos de deploy Docker/Compose criados em `deploy/` (Fase 5). O relay é escrito em Go usando apenas a biblioteca padrão: `net/http`, `encoding/json`, `os`, `sync`, `time`. A Fase 6A adicionou o canal de notificações Server-Sent Events `GET /events` (parcialmente implementado: relay pronto e testado localmente; cliente Android, redução do polling e validação em proxy/Tailscale pendentes). Pendente: deploy real no homelab e Fase 6 (integração Hearthlane).
 
 (NOTA: o `Dockerfile` e o `compose.yml` presentes na raiz pertencem ao ambiente de desenvolvimento do OpenCode, não ao relay. Não devem ser tratados como infraestrutura do relay nem editados como parte deste projeto. A infraestrutura de deploy do relay vive em `deploy/`.)
 
@@ -84,6 +84,7 @@ O contrato é a fronteira com o Hearthlane. Deve permanecer estável. Não alter
 | GET | `/devices` | Lista os dispositivos conhecidos | `200 OK` |
 | GET | `/devices/{deviceId}/location` | Retorna a última localização conhecida | `200 OK`; `404` se não houver localização |
 | PUT | `/devices/{deviceId}/nickname` | Atualiza o apelido do dispositivo | `204 No Content` |
+| GET | `/events` | Stream Server-Sent Events com notificações `location.updated` (Fase 6A, parcialmente implementado) | `200 OK` (stream) |
 
 ### Regras do contrato
 
@@ -95,6 +96,27 @@ O contrato é a fronteira com o Hearthlane. Deve permanecer estável. Não alter
 - Remover/limpar nickname deve ser suportado pelo contrato.
 - `GET /devices` não deve incluir coordenadas se não forem necessárias; deve incluir `deviceId`, `nickname`, indicação de existência de localização e `publishedAtEpochMs` (e eventualmente `accuracy`).
 - O relay não implementa autenticação própria: os endpoints respondem sem `Authorization`, e a segurança é responsabilidade da rede privada (ver README seção 13).
+
+### Regras de Server-Sent Events (Fase 6A)
+
+- `GET /events` é um canal de **notificação**, não de dados. O evento é sempre
+  `location.updated` com payload `{"deviceId":"<device-id>"}`. Nunca transmitir
+  coordenadas, accuracy, provider, timestamps ou registros completos.
+- Um evento só pode ser publicado **depois** de validação, aceitação pela guarda
+  de ordenação, persistência bem-sucedida e commit em memória.
+- Nunca emitir evento para `409` de ordenação, requisição inválida, falha de
+  persistência ou heartbeat que apenas atualiza `publishedAtEpochMs`.
+- O broker é em memória: sem fila durável, sem replay e sem `Last-Event-ID`.
+  Filas por assinante são limitadas; assinante lento é desconectado e deve
+  reconectar e refazer o GET completo. Publicação nunca bloqueia escrita de
+  localização.
+- Usar apenas a biblioteca padrão (`http.Flusher`). Keepalive por comentário a
+  cada ~20s e comentário inicial `: connected` para confirmar o stream ativo.
+- Preservar o modelo de segurança: sem autenticação nova, sem vazar dados
+  sensíveis no stream ou em logs.
+- Manter o SSE marcado como **parcialmente implementado** enquanto a validação
+  física em Tailscale/Nginx Proxy Manager não for concluída (a integração do
+  cliente Android foi implementada na Fase 6B e removeu o polling de 30s).
 
 ## Regras de compatibilidade com Hearthlane
 

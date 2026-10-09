@@ -171,6 +171,7 @@ O contrato é a fronteira entre o relay e o Hearthlane. Implementado na Fase 1 e
 | `GET` | `/devices` | Lista os dispositivos conhecidos | `200 OK` |
 | `GET` | `/devices/{deviceId}/location` | Retorna a última localização conhecida | `200 OK`; `404` se não houver localização |
 | `PUT` | `/devices/{deviceId}/nickname` | Atualiza o apelido do dispositivo | `204 No Content` |
+| `GET` | `/events` | Canal de notificações Server-Sent Events (SSE) sobre mudanças de localização (Fase 6A, parcialmente implementado) | `200 OK` (stream) |
 
 Regras:
 
@@ -341,6 +342,10 @@ Decisões registradas (não reverter sem justificativa e registro):
 31. Endpoint de health não foi adicionado: o contrato documentado define exatamente 4 endpoints.
 32. Arquivos de deploy (Fase 5) ficam em `deploy/` para não conflitar com o `Dockerfile`/`compose.yml` do ambiente de desenvolvimento na raiz; o relay opera como binário ou contêiner não-root, com volume persistente.
 33. Location ordering guard (Phase 5): a publish whose `recordedAtEpochMs` is strictly older than the stored one is rejected with `409 Conflict`; equal timestamps are accepted as heartbeats that preserve the stored position and refresh only `publishedAtEpochMs`; absent timestamps are accepted for legacy compatibility. The check runs against a candidate state that is persisted before being committed to memory, so a persistence failure never mutates the visible state nor advances the ordering watermark.
+34. Server-Sent Events (Phase 6A): a notification-only endpoint `GET /events` was added (a fifth documented route), so decision 31 ("exactly 4 endpoints") is superseded as a factual count. Events are ephemeral, carry only `deviceId`, and are never used to deliver coordinates. Existing PUT/GET behavior is unchanged.
+35. The SSE event broker is in-memory only: no durable queues, no persistence, no replay and no `Last-Event-ID`. A subscriber that overflows its bounded queue is disconnected and is expected to reconnect and perform a full GET sync.
+36. Events are published only after validation, ordering acceptance, durable persistence and in-memory commit. Ordering rejections (`409`), invalid requests, persistence failures and heartbeat-only updates (equal `recordedAtEpochMs` that only refreshes `publishedAtEpochMs`) never emit an event.
+37. SSE uses only the Go standard library (`net/http` + `http.Flusher`); no external dependency or streaming framework was added.
 
 ## 20. Roadmap inicial
 
@@ -395,17 +400,24 @@ A guarda de ordenação do servidor (a "Phase 5/5.1" descrita na seção 22) foi
 - Nickname
 - Estados Available/Stale/Unavailable
 
+### Fase 6A — Relay Server-Sent Events (parcialmente implementada)
+- `GET /events` (SSE) implementado, testado localmente e documentado (seção 23)
+- Broker em memória com múltiplos assinantes, filas limitadas e shutdown seguro
+- Eventos publicados somente após persistência e commit; sem replay
+- **Pendente:** integração do cliente Android, medição de latência/bateria/confiabilidade e validação real em Tailscale/Nginx Proxy Manager. O polling de 30 segundos do mapa Android **ainda não foi reduzido**.
+
 ## 21. Estado atual do projeto
 
 **Este projeto está na Fase 1 concluída**, com persistência (Fase 2), decisão de trust boundary sem autenticação própria (Fase 3), testes (Fase 4) e os arquivos de deploy (Fase 5) também entregues.
 
-- O servidor HTTP está implementado em Go (biblioteca padrão), com os 4 endpoints do contrato.
+- O servidor HTTP está implementado em Go (biblioteca padrão), com os 4 endpoints originais do contrato e o endpoint de notificações `GET /events` (SSE, Fase 6A), também em biblioteca padrão.
 - Estado em memória é a fonte de verdade das consultas; persistência atômica em arquivo JSON.
 - Sem autenticação própria: os endpoints respondem sem `Authorization` e o relay deve operar somente na rede privada (ver seção 13).
 - Testes abrangentes (unitários, HTTP, persistência, concorrência e privacidade dos logs) passam com `go test -race`.
 - Deploy via Docker/Compose em `deploy/` (ver seção 18); pendente o deploy real no homelab e a integração com o cliente Hearthlane (Fase 6).
 - **Guarda de ordenação (Phase 5/5.1, seção 22):** implementada e testada localmente (ordenação estrita por `recordedAtEpochMs`, timestamps iguais como heartbeat, `409 Conflict` e persistência transacional), mas **não implantada**.
 - **Monorepo:** o relay agora vive no monorepo Hearthlane em `services/relay/`. O `Dockerfile` e o `compose.yaml` na raiz do monorepo pertencem ao ambiente de desenvolvimento do OpenCode, não ao relay. O deploy de produção continua em `services/relay/deploy/` e permanece inalterado.
+- **Server-Sent Events (Fase 6A, seção 23):** endpoint `GET /events` implementado e testado localmente, com broker em memória, publicação pós-commit e keepalive. **Parcialmente implementada:** a integração do cliente Android e a validação em proxy/Tailscale ainda não foram feitas.
 
 O objetivo desta fase foi deixar um servidor mínimo, com o contrato e os limites arquiteturais respeitados, pronto para as próximas fases de deploy e integração.
 
@@ -491,3 +503,129 @@ failure, and waits for a newer eligible fix; a stale presence heartbeat is not
 re-sent. Any other `409` response, a malformed or empty body, and every other
 non-2xx status keep the existing client failure behavior. This required no relay
 contract change beyond the rejection behavior documented here.
+
+## 23. Server-Sent Events — `GET /events` (Phase 6A, partially implemented)
+
+Status: relay side **implemented and covered by local tests**, but **not
+deployed**. The Android client integration (Phase 6B) consumes `GET /events` and
+the 30-second map polling has been removed on the client. The current production
+Relay does not serve `/events`, so the SSE-only Android map updates are
+**incompatible** with the deployed Relay until it is updated and deployed. The
+overall feature is still **not physically validated**: proxy/Tailscale behavior
+has not been validated physically. Existing `PUT`/`GET` behavior is unchanged.
+
+The endpoint replaces periodic polling with a notification channel: a connected
+client is told *that* a device changed and then refreshes through the existing
+GET API. It never receives location data over the stream.
+
+### Endpoint and headers
+
+```
+GET /events
+```
+
+- `Content-Type: text/event-stream`
+- `Cache-Control: no-cache`
+- `Connection: keep-alive`
+- `X-Accel-Buffering: no` (disables reverse-proxy response buffering)
+- Implementation uses `http.Flusher` from the Go standard library. No external
+  dependency or streaming framework is used.
+
+### Event contract
+
+```
+event: location.updated
+data: {"deviceId":"<device-id>"}
+```
+
+- Events carry **only** the device identifier. Coordinates, accuracy, provider,
+  recorded/published timestamps and complete location records are **never**
+  transmitted over the stream.
+- An event is a *notification to refresh* using `GET /devices` or
+  `GET /devices/{deviceId}/location`. It is not a data delivery mechanism.
+
+### Event publication rules
+
+An event is emitted only after **all** of the following hold, in order:
+
+1. the request passed validation;
+2. the ordering guard accepted the update;
+3. the updated state was durably persisted; and
+4. the updated state was committed to memory.
+
+No event is emitted for:
+
+- an ordering rejection (`409 Conflict`);
+- an invalid request (`400`);
+- a persistence failure (`500`);
+- a heartbeat-only update (equal `recordedAtEpochMs` that preserves the stored
+  position and refreshes only `publishedAtEpochMs`).
+
+Because the event is published after commit, an event can never become visible
+before the state it announces. The event broker is in-memory and ephemeral:
+there is **no** durable queue, **no** replay and **no** `Last-Event-ID` support.
+
+### Subscriber management
+
+- Multiple simultaneous subscribers are supported.
+- Each subscriber owns a **bounded** queue (default 16 events).
+- Publication is **non-blocking**: a slow subscriber never blocks a location
+  write. A subscriber whose queue overflows is disconnected; the client is
+  expected to reconnect and perform a full GET sync.
+- Subscribers are registered on connect and cleaned up immediately when the
+  connection ends (request `Context` cancellation, write error, broker shutdown
+  or queue overflow).
+- `Server.Close` (wired into the HTTP server's `RegisterOnShutdown` in
+  `main.go`) disconnects all subscribers so graceful shutdown does not wait on
+  streaming requests.
+- All broker operations are serialized and race-free (`go test -race`).
+
+### Keepalive and lifecycle
+
+- SSE comment keepalives (`: keepalive`) are sent approximately every 20
+  seconds to defeat idle timeouts and proxy buffering.
+- An initial `: connected` comment confirms the stream is active.
+- The streaming loop terminates on request cancellation, a closed subscriber
+  channel, or a write error, and it stops its keepalive ticker on return.
+
+### Synchronization contract (implemented by the Android client in Phase 6B)
+
+SSE events are ephemeral, so the safe integration sequence is:
+
+1. establish the SSE subscription;
+2. confirm the stream is active (initial `: connected` comment);
+3. perform an initial full GET synchronization;
+4. process subsequent `location.updated` events.
+
+After **every** reconnection, repeat the full GET sync. This ordering prevents
+missed updates during stream setup. Event replay/`Last-Event-ID` is
+intentionally not implemented.
+
+### Network and proxy considerations
+
+Designed to work over local LAN, Tailscale/tsnet and Nginx Proxy Manager, but
+**not yet validated on any of them**:
+
+- streaming responses are flushed after every event and keepalive;
+- `X-Accel-Buffering: no` asks nginx not to buffer the response;
+- keepalives cover idle timeouts;
+- connection cancellation is honored via `request.Context()`;
+- clients must reconnect on disconnect and re-sync.
+
+No network infrastructure was changed in this phase and no proxy compatibility
+is claimed without physical testing.
+
+### Security
+
+The existing private-network security model is preserved. No authentication was
+added. The stream never carries coordinates, tokens, private endpoints,
+Tailscale identity or persistent state contents, and events are not logged.
+
+### Tests
+
+Deterministic tests cover response headers, event formatting, multiple
+subscribers, the successful-update event, absence of events on ordering
+rejection / persistence failure / invalid input / heartbeat-only updates,
+disconnect cleanup, slow-subscriber behavior, queue overflow, graceful shutdown,
+concurrent publication/subscription, keepalive, and existing API compatibility.
+Coverage runs under `go test -race`.
