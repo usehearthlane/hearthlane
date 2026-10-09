@@ -22,6 +22,7 @@ import (
 
 type env struct {
 	ts   *httptest.Server
+	srv  *server.Server
 	path string
 	logs *bytes.Buffer
 }
@@ -35,13 +36,20 @@ func newTestServer(t *testing.T) *env {
 
 func newTestServerAt(t *testing.T, path string, st *state.State) *env {
 	t.Helper()
+	// A long keepalive keeps idle test streams free of keepalive comments,
+	// which would otherwise interleave with the events under assertion.
+	return newTestServerWithOptions(t, path, st, server.WithKeepalive(time.Hour))
+}
+
+func newTestServerWithOptions(t *testing.T, path string, st *state.State, opts ...server.Option) *env {
+	t.Helper()
 	sts := store.New(path)
 	logs := &bytes.Buffer{}
 	logger := log.New(logs, "relay: ", 0)
-	srv := server.New(st, sts, logger)
+	srv := server.New(st, sts, logger, opts...)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &env{ts: ts, path: path, logs: logs}
+	return &env{ts: ts, srv: srv, path: path, logs: logs}
 }
 
 func doRequest(t *testing.T, e *env, method, url string, body any) (*http.Response, []byte) {

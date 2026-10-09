@@ -49,7 +49,7 @@ func (s *State) PublishLocation(deviceID string, loc *Location) {
 	if s.Devices == nil {
 		s.Devices = make(map[string]*Device)
 	}
-	merged, accepted := mergeLocation(currentLocation(s.Devices, deviceID), loc)
+	merged, accepted, _ := mergeLocation(currentLocation(s.Devices, deviceID), loc)
 	if !accepted {
 		return
 	}
@@ -75,7 +75,7 @@ func (s *State) PublishLocationIfNewer(deviceID string, loc *Location) (bool, []
 	if s.Devices == nil {
 		s.Devices = make(map[string]*Device)
 	}
-	merged, accepted := mergeLocation(currentLocation(s.Devices, deviceID), loc)
+	merged, accepted, _ := mergeLocation(currentLocation(s.Devices, deviceID), loc)
 	if !accepted {
 		return false, nil, nil
 	}
@@ -96,7 +96,19 @@ func (s *State) PublishLocationIfNewer(deviceID string, loc *Location) (bool, []
 // live state without mutating it. It is serialized and persisted before being
 // committed, so a persistence failure never changes the visible state.
 type Update struct {
-	devices map[string]*Device
+	devices   map[string]*Device
+	heartbeat bool
+}
+
+// Heartbeat reports whether a location update was accepted only as a heartbeat:
+// an equal recordedAtEpochMs that preserves the stored position and refreshes
+// only publishedAtEpochMs. A heartbeat is not a location change, so callers
+// must not notify subscribers about it.
+func (u *Update) Heartbeat() bool {
+	if u == nil {
+		return false
+	}
+	return u.heartbeat
 }
 
 // BeginLocation builds a candidate update for a location publish. It applies
@@ -115,7 +127,7 @@ func (s *State) BeginLocation(deviceID string, loc *Location) (*Update, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	devices := cloneDeviceMap(s.Devices)
-	merged, accepted := mergeLocation(currentLocation(devices, deviceID), loc)
+	merged, accepted, heartbeat := mergeLocation(currentLocation(devices, deviceID), loc)
 	if !accepted {
 		return nil, false
 	}
@@ -125,7 +137,7 @@ func (s *State) BeginLocation(deviceID string, loc *Location) (*Update, bool) {
 	}
 	dev.Location = merged
 	devices[deviceID] = dev
-	return &Update{devices: devices}, true
+	return &Update{devices: devices, heartbeat: heartbeat}, true
 }
 
 // BeginNickname builds a candidate update for a nickname change mirroring
@@ -169,22 +181,24 @@ func (s *State) Commit(u *Update) {
 }
 
 // mergeLocation decides how an incoming location is applied over a stored one.
-// It returns the location to store and whether the incoming location is
-// accepted. The returned location is never the same object as stored, so the
-// caller may commit it without mutating the previous state.
-func mergeLocation(stored, incoming *Location) (*Location, bool) {
+// It returns the location to store, whether the incoming location is accepted,
+// and whether the update is a heartbeat (equal recordedAtEpochMs, which
+// preserves the stored position and refreshes only publishedAtEpochMs). The
+// returned location is never the same object as stored, so the caller may
+// commit it without mutating the previous state.
+func mergeLocation(stored, incoming *Location) (loc *Location, accepted, heartbeat bool) {
 	if stored == nil {
-		return incoming, true
+		return incoming, true, false
 	}
 	if !acceptsRecordedAt(incoming.RecordedAtEpochMs, stored.RecordedAtEpochMs) {
-		return nil, false
+		return nil, false, false
 	}
 	if equalRecordedAt(incoming.RecordedAtEpochMs, stored.RecordedAtEpochMs) {
 		merged := *stored
 		merged.PublishedAtEpochMs = incoming.PublishedAtEpochMs
-		return cloneLocation(&merged), true
+		return cloneLocation(&merged), true, true
 	}
-	return incoming, true
+	return incoming, true, false
 }
 
 func currentLocation(devices map[string]*Device, deviceID string) *Location {

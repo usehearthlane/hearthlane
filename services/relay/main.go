@@ -36,6 +36,9 @@ func main() {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Disconnect SSE subscribers as soon as shutdown starts so streaming
+	// requests return and Shutdown does not wait on them indefinitely.
+	httpSrv.RegisterOnShutdown(srv.Close)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

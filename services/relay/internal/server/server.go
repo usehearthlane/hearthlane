@@ -3,12 +3,14 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"hearthlane-relay/internal/broker"
 	"hearthlane-relay/internal/state"
 	"hearthlane-relay/internal/store"
 )
@@ -16,13 +18,42 @@ import (
 const (
 	maxBodyBytes      = 16 * 1024
 	maxNicknameLength = 200
+
+	// defaultKeepalive is the interval between SSE comment keepalives. It keeps
+	// proxies and idle-connection reapers from dropping a quiet stream.
+	defaultKeepalive = 20 * time.Second
+
+	sseEventLocationUpdated = "location.updated"
+	sseCommentConnected     = ": connected"
+	sseCommentKeepalive     = ": keepalive"
 )
 
 type Server struct {
-	st      *state.State
-	store   *store.Store
-	logger  *log.Logger
-	writeMu sync.Mutex
+	st        *state.State
+	store     *store.Store
+	logger    *log.Logger
+	broker    *broker.Broker
+	keepalive time.Duration
+	queueSize int
+	writeMu   sync.Mutex
+}
+
+// Option configures a Server created by New.
+type Option func(*Server)
+
+// WithKeepalive overrides the SSE keepalive interval. Non-positive values are
+// ignored.
+func WithKeepalive(d time.Duration) Option {
+	return func(s *Server) {
+		if d > 0 {
+			s.keepalive = d
+		}
+	}
+}
+
+// WithQueueSize overrides the per-subscriber event queue size.
+func WithQueueSize(n int) Option {
+	return func(s *Server) { s.queueSize = n }
 }
 
 type errorResponse struct {
@@ -33,8 +64,31 @@ type deviceListResponse struct {
 	Devices []state.DeviceSummary `json:"devices"`
 }
 
-func New(st *state.State, sts *store.Store, logger *log.Logger) *Server {
-	return &Server{st: st, store: sts, logger: logger}
+func New(st *state.State, sts *store.Store, logger *log.Logger, opts ...Option) *Server {
+	s := &Server{
+		st:        st,
+		store:     sts,
+		logger:    logger,
+		keepalive: defaultKeepalive,
+		queueSize: broker.DefaultQueueSize,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	s.broker = broker.NewWithQueueSize(s.queueSize)
+	return s
+}
+
+// Broker returns the event broker used to notify SSE subscribers. It is exposed
+// for lifecycle management and tests.
+func (s *Server) Broker() *broker.Broker {
+	return s.broker
+}
+
+// Close disconnects every SSE subscriber and prevents new subscriptions. It
+// should be called during graceful shutdown so streaming requests can finish.
+func (s *Server) Close() {
+	s.broker.Close()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -43,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /devices", s.handleListDevices)
 	mux.HandleFunc("GET /devices/{deviceID}/location", s.handleGetLocation)
 	mux.HandleFunc("PUT /devices/{deviceID}/nickname", s.handlePutNickname)
+	mux.HandleFunc("GET /events", s.handleEvents)
 	return s.logRequests(mux)
 }
 
@@ -93,6 +148,78 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, deviceListResponse{Devices: s.st.DeviceList()})
 }
 
+// handleEvents streams Server-Sent Events notifications. Events carry only the
+// affected deviceId; subscribers must refresh through the existing GET API. The
+// stream is ephemeral: there is no event replay and no Last-Event-ID support, so
+// a subscriber performs a full GET after connecting and after every
+// reconnection.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	sub := s.broker.Subscribe()
+	if sub == nil {
+		writeError(w, http.StatusServiceUnavailable, "server shutting down")
+		return
+	}
+	defer s.broker.Unsubscribe(sub)
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	// An initial comment confirms to the client that the stream is active and
+	// that it may perform its initial full GET synchronization.
+	if _, err := fmt.Fprintf(w, "%s\n\n", sseCommentConnected); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	ticker := time.NewTicker(s.keepalive)
+	defer ticker.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, open := <-sub.Events():
+			if !open {
+				return
+			}
+			if err := writeSSEEvent(w, ev); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-ticker.C:
+			if _, err := fmt.Fprintf(w, "%s\n\n", sseCommentKeepalive); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+// sseLocationEvent is the JSON payload of a location.updated event. It
+// deliberately contains only the device identifier.
+type sseLocationEvent struct {
+	DeviceID string `json:"deviceId"`
+}
+
+// writeSSEEvent writes a single SSE frame in the standard wire format.
+func writeSSEEvent(w io.Writer, ev broker.Event) error {
+	data, err := json.Marshal(sseLocationEvent{DeviceID: ev.DeviceID})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", sseEventLocationUpdated, data)
+	return err
+}
+
 func (s *Server) handlePutNickname(w http.ResponseWriter, r *http.Request) {
 	deviceID, ok := s.requireDeviceID(w, r)
 	if !ok {
@@ -140,6 +267,12 @@ func (s *Server) publishLocation(deviceID string, loc *state.Location) (bool, er
 		return false, err
 	}
 	s.st.Commit(update)
+	// Publish only after the update is durably persisted and committed, so an
+	// event never becomes visible before the state it announces. Heartbeats
+	// only refresh publishedAtEpochMs and do not represent a location change.
+	if !update.Heartbeat() {
+		s.broker.Publish(broker.Event{DeviceID: deviceID})
+	}
 	return true, nil
 }
 
@@ -193,6 +326,20 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+// Flush forwards to the underlying writer when it supports flushing, so SSE
+// responses are not buffered by the logging middleware.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap exposes the wrapped writer to http.ResponseController and to optional
+// interface discovery.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {
