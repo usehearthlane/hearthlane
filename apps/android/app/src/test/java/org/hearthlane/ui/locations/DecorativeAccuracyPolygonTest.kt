@@ -23,7 +23,7 @@ import org.robolectric.annotation.Config
  * `BasicInfoWindow` (even with no click listener) AND returns true, swallowing
  * the tap. The accuracy circle must be strictly decorative: no InfoWindow, no
  * click action, and pass-through so a tap inside the circle is treated as an
- * empty-map tap (closing the details panel).
+ * empty-map tap (clearing the selection and dismissing the details panel).
  *
  * Limitation: the full OverlayManager dispatch (markers above circles above
  * MapEventsOverlay, reverse-order stop-on-true) is not driven here; the test

@@ -68,7 +68,17 @@ fun LocationsMap(
     val currentOnMapEmptyTap by rememberUpdatedState(onMapEmptyTap)
     val currentOnUserCameraDrag by rememberUpdatedState(onUserCameraDrag)
     val panDetector = remember {
-        PanGestureDetector(slopPx = PAN_SLOP_PX, onPan = { currentOnUserCameraDrag() })
+        PanGestureDetector(
+            slopPx = PAN_SLOP_PX,
+            onPan = {
+                // Reset the overlay's camera bookkeeping synchronously with the
+                // gesture (invalidate any pending focus, suppress the one-time
+                // auto-fit) before the controller clears the selection, so a late
+                // marker update can never recenter the map over the user's view.
+                state.overlay.onUserInteraction()
+                currentOnUserCameraDrag()
+            },
+        )
     }
 
     // OSMDroid's lifecycle methods pair with the host lifecycle.
@@ -77,14 +87,17 @@ fun LocationsMap(
         onDispose { state.map.onPause() }
     }
 
-    // A tap on empty map (no marker) closes the details panel. The overlay sits
-    // below the markers, so a marker tap is consumed by the marker first and
-    // never reaches this handler.
+    // A tap on empty map (no marker) dismisses the current selection exactly
+    // like a manual pan: the overlay's camera bookkeeping is reset and the
+    // controller clears the selection/follow/details. The overlay sits below
+    // the markers, so a marker tap is consumed by the marker first and never
+    // reaches this handler.
     LaunchedEffect(state.map) {
         state.map.overlays.add(
             0,
             MapEventsOverlay(object : MapEventsReceiver {
                 override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                    state.overlay.onUserInteraction()
                     currentOnMapEmptyTap()
                     return false
                 }
@@ -181,14 +194,13 @@ private class MapState(
  * the view on the first non-empty set only.
  */
 private class DeviceMarkersOverlay(private val map: MapView) {
-
     private val markers = mutableMapOf<String, Marker>()
 
     /** Historical (last-known) markers for every UNKNOWN device with valid
      *  coordinates; never an accuracy circle and never part of normal styling. */
     private val historicalMarkers = mutableMapOf<String, Marker>()
     private val accuracyPolygons = mutableMapOf<String, Polygon>()
-    private var centered = false
+    private val camera = MapCameraState()
     private var selected: String? = null
     private var staleIds: Set<String> = emptySet()
     private var onSelect: (String) -> Unit = {}
@@ -196,10 +208,6 @@ private class DeviceMarkersOverlay(private val map: MapView) {
     /** The followed device (set by a device selection); null means the camera is free. */
     private var followDeviceId: String? = null
     private val followTracker = CameraFollowTracker()
-
-    /** Set when a focus request targets a marker not registered yet; applied as
-     *  soon as that marker becomes available, so reveal-then-focus is ordered. */
-    private var pendingFocusDeviceId: String? = null
 
     fun update(
         devices: List<DeviceMarker>,
@@ -294,11 +302,23 @@ private class DeviceMarkersOverlay(private val map: MapView) {
         }
         map.invalidate()
         // The initial auto-fit runs once and only while no device is followed,
-        // so an explicit selection always wins over delayed framing.
-        if (followDeviceId == null && shouldAutoFit(centered, devices.size + lastKnownMarkers.size)) {
-            centered = true
+        // so an explicit selection always wins over delayed framing, and a manual
+        // pan (which claims the camera) is never overridden by delayed framing.
+        if (followDeviceId == null && camera.shouldAutoFit(devices.size + lastKnownMarkers.size)) {
+            camera.markCentered()
             zoomToFit(initialCameraTargets(devices, lastKnownMarkers))
         }
+    }
+
+    /**
+     * A genuine manual map interaction (empty-map tap or pan): stop following,
+     * invalidate any pending focus and suppress the one-time auto-fit. Markers
+     * are never touched and the camera is not moved, so it stays where the user
+     * left it. Programmatic animations (focus/follow) do not go through here.
+     */
+    fun onUserInteraction() {
+        followDeviceId = null
+        camera.onUserInteraction()
     }
 
     private fun currentMarkerFor(
@@ -410,18 +430,18 @@ private class DeviceMarkersOverlay(private val map: MapView) {
     fun focusOn(deviceId: String) {
         val marker = markers[deviceId] ?: historicalMarkers[deviceId]
         if (marker == null) {
-            pendingFocusDeviceId = deviceId
+            camera.requestPendingFocus(deviceId)
             return
         }
-        centered = true
+        camera.markCentered()
         animateTo(marker)
     }
 
     private fun applyPendingFocus() {
-        val id = pendingFocusDeviceId ?: return
+        val id = camera.pendingFocusDeviceId ?: return
         val marker = markers[id] ?: historicalMarkers[id] ?: return
-        pendingFocusDeviceId = null
-        centered = true
+        camera.clearPendingFocus()
+        camera.markCentered()
         animateTo(marker)
     }
 
@@ -576,6 +596,53 @@ internal fun initialCameraTargets(
  */
 internal fun shouldAutoFit(alreadyCentered: Boolean, targetCount: Int): Boolean =
     !alreadyCentered && targetCount > 0
+
+/**
+ * Pure camera bookkeeping for [DeviceMarkersOverlay]: whether the one-time
+ * auto-fit has already claimed the camera, and whether a focus request is
+ * waiting for a marker that is not registered yet (reveal-then-focus ordering).
+ *
+ * Extracted so the "a genuine manual pan cancels any pending focus and
+ * permanently suppresses auto-fit" rule is deterministically testable without a
+ * MapView. It never moves the camera and never touches markers.
+ */
+internal class MapCameraState {
+
+    var centered: Boolean = false
+        private set
+
+    var pendingFocusDeviceId: String? = null
+        private set
+
+    /** A selection focus or the initial fit claims the camera. */
+    fun markCentered() {
+        centered = true
+    }
+
+    /** Remembers a focus for a marker that is not registered yet. */
+    fun requestPendingFocus(deviceId: String) {
+        pendingFocusDeviceId = deviceId
+    }
+
+    /** Clears the pending focus once it has been applied (or invalidated). */
+    fun clearPendingFocus() {
+        pendingFocusDeviceId = null
+    }
+
+    /**
+     * A genuine manual map interaction (empty-map tap or pan): the pending focus
+     * is invalidated (a late marker must never recenter over the user's view)
+     * and the one-time auto-fit is suppressed for the rest of the session. The
+     * camera is not moved here.
+     */
+    fun onUserInteraction() {
+        pendingFocusDeviceId = null
+        centered = true
+    }
+
+    /** The initial auto-fit runs once, only before the camera is claimed. */
+    fun shouldAutoFit(targetCount: Int): Boolean = shouldAutoFit(centered, targetCount)
+}
 
 /** A drag longer than this is a user pan (px); cancels following. */
 private const val PAN_SLOP_PX = 24f

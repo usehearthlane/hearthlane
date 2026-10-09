@@ -303,8 +303,8 @@ fun LocationsScreen(
                     onDeviceSelected = { deviceId ->
                         selectionController.selectDevice(deviceId, hasCoordinates = true)
                     },
-                    onMapEmptyTap = { selectionController.hideDetails() },
-                    onUserCameraDrag = { selectionController.cancelFollowing() },
+                    onMapEmptyTap = { selectionController.clearSelection() },
+                    onUserCameraDrag = { selectionController.clearSelection() },
                     modifier = Modifier.fillMaxSize(),
                 )
 

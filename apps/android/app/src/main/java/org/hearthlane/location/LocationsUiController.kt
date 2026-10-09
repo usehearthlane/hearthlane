@@ -30,7 +30,8 @@ data class FocusRequest(val deviceId: String, val epoch: Long)
  * Focusing the map is a separate concern: [focusRequests] only carries devices
  * that actually have coordinates (AVAILABLE/STALE normal markers or UNKNOWN
  * last-known markers), so an unavailable device is selectable but never
- * produces a fake camera move.
+ * produces a fake camera move. A manual pan or an empty-map tap clears the
+ * pending request ([clearSelection]).
  */
 class LocationsUiController(private val scope: CoroutineScope) {
 
@@ -60,7 +61,7 @@ class LocationsUiController(private val scope: CoroutineScope) {
      * A NO_POSITION device stays selected with details but never activates
      * following nor moves the camera to invented coordinates. Selecting a
      * different device switches the follow target; re-selecting the current one
-     * reactivates following even when the user previously freed it by panning.
+     * reactivates following after a pan or empty-map tap cleared the selection.
      */
     fun selectDevice(deviceId: String, hasCoordinates: Boolean) {
         _selectedDeviceId.value = deviceId
@@ -73,23 +74,26 @@ class LocationsUiController(private val scope: CoroutineScope) {
     }
 
     /**
-     * A manual camera gesture (pan/drag) frees the camera: following stops, the
-     * selection and details panel remain.
+     * Single operation that returns the map to a fully unselected,
+     * free-exploration state, shared by a manual pan and an empty-map tap:
+     * the selection is cleared, the details panel closes, following stops, and
+     * any pending camera focus is invalidated so a late marker update can never
+     * recenter the map over the user's chosen view. Device markers are untouched
+     * and the camera stays where it is; the initial auto-fit is never repeated.
+     *
+     * One coherent step: there is no intermediate "selected but not following"
+     * or "details open on a cleared selection" state.
      */
-    fun cancelFollowing() {
+    fun clearSelection() {
+        _selectedDeviceId.value = null
+        _detailsVisible.value = false
         _followDeviceId.value = null
+        _focusRequests.value = null
     }
 
     /** Closes the details panel; the selection (highlighted marker) is kept. */
     fun hideDetails() {
         _detailsVisible.value = false
-    }
-
-    /** Drops the current selection (e.g. when the device disappears). */
-    fun clearSelection() {
-        _selectedDeviceId.value = null
-        _detailsVisible.value = false
-        _followDeviceId.value = null
     }
 
     /** Drops the selection/follow when the relevant device is no longer present. */

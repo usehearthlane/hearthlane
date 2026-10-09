@@ -47,6 +47,47 @@ class PanGestureDetectorTest {
     }
 
     @Test
+    fun `a pinch never invokes the pan callback so selection and following survive`() {
+        var pans = 0
+        val detector = PanGestureDetector(slopPx = 24f, onPan = { pans++ })
+
+        // Two-finger gestures (pinch-zoom) must not clear the selection/follow.
+        detector.onTouchDown()
+        detector.onExtraPointerDown()
+        detector.onMove(120f, 90f)
+        detector.onMove(120f, 90f)
+        detector.onExtraPointerUp()
+        detector.onTouchEnd()
+
+        assertEquals("only a single-pointer drag may cancel following", 0, pans)
+    }
+
+    @Test
+    fun `a tap without movement never fires the pan callback`() {
+        var pans = 0
+        val detector = PanGestureDetector(slopPx = 24f, onPan = { pans++ })
+
+        // A tap on an empty map area goes through the map overlay handler, not
+        // the pan gesture, so it must never route through the pan callback.
+        detector.onTouchDown()
+        detector.onTouchEnd()
+
+        assertEquals(0, pans)
+    }
+
+    @Test
+    fun `movement without an active touch sequence never fires`() {
+        var pans = 0
+        val detector = PanGestureDetector(slopPx = 24f, onPan = { pans++ })
+
+        // Programmatic camera animation never flows through touch: a stray move
+        // without a preceding ACTION_DOWN must not deselect.
+        detector.onMove(200f, 100f)
+
+        assertEquals(0, pans)
+    }
+
+    @Test
     fun `a new touch down resets the tracking state`() {
         var pans = 0
         val detector = PanGestureDetector(slopPx = 24f, onPan = { pans++ })

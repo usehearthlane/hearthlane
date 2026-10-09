@@ -99,13 +99,13 @@ class LocationsUiControllerTest {
     }
 
     @Test
-    fun `empty map tap closes the details panel`() = runTest {
+    fun `back while the panel is open closes only the details`() = runTest {
         val controller = LocationsUiController(backgroundScope)
         controller.selectDevice("d1", hasCoordinates = true)
 
         controller.hideDetails()
 
-        assertFalse("an empty map tap must close the details", controller.detailsVisible.value)
+        assertTrue("Back must only close the details", !controller.detailsVisible.value)
     }
 
     @Test
@@ -191,16 +191,18 @@ class LocationsUiControllerTest {
     }
 
     @Test
-    fun `re-selecting the same device reactivates following after a pan`() = runTest {
+    fun `device selection after a pan restores selection and following`() = runTest {
         val controller = LocationsUiController(backgroundScope)
         controller.selectDevice("d1", hasCoordinates = true)
-        controller.cancelFollowing()
+        controller.clearSelection()
+        assertNull(controller.selectedDeviceId.value)
         assertNull(controller.followDeviceId.value)
 
         controller.selectDevice("d1", hasCoordinates = true)
 
-        assertEquals("d1", controller.followDeviceId.value)
         assertEquals("d1", controller.selectedDeviceId.value)
+        assertEquals("d1", controller.followDeviceId.value)
+        assertTrue("a device tap must open the details again", controller.detailsVisible.value)
     }
 
     @Test
@@ -232,15 +234,29 @@ class LocationsUiControllerTest {
     }
 
     @Test
-    fun `manual pan frees following but keeps selection`() = runTest {
+    fun `an empty map tap or a pan clears selection following details and pending focus`() = runTest {
         val controller = LocationsUiController(backgroundScope)
         controller.selectDevice("d1", hasCoordinates = true)
 
-        controller.cancelFollowing()
+        controller.clearSelection()
 
-        assertNull(controller.followDeviceId.value)
-        assertEquals("d1", controller.selectedDeviceId.value)
-        assertTrue(controller.detailsVisible.value)
+        assertNull("the selection must be cleared", controller.selectedDeviceId.value)
+        assertNull("following must stop", controller.followDeviceId.value)
+        assertFalse("the details panel must close", controller.detailsVisible.value)
+        assertNull("the pending focus request must be invalidated", controller.focusRequests.value)
+    }
+
+    @Test
+    fun `a periodic marker refresh does not restore a cleared selection`() = runTest {
+        val controller = LocationsUiController(backgroundScope)
+        controller.selectDevice("d1", hasCoordinates = true)
+        controller.clearSelection()
+
+        controller.onMarkersChanged(setOf("d1", "d2"))
+
+        assertNull("a poll must not restore the selection", controller.selectedDeviceId.value)
+        assertNull("a poll must not restore following", controller.followDeviceId.value)
+        assertFalse(controller.detailsVisible.value)
     }
 
     @Test
