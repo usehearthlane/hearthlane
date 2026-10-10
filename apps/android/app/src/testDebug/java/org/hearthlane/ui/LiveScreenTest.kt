@@ -23,12 +23,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * Robolectric/Compose tests for the camera screen ([LiveScreen]): the live
@@ -56,7 +58,7 @@ class LiveScreenTest {
         """
         #EXTM3U
         #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360
-        http://fake.local/variant.m3u8
+        playlist.m3u8?id=backyard
         """.trimIndent()
 
     @Test
@@ -108,6 +110,59 @@ class LiveScreenTest {
         composeTestRule.onNodeWithText("Play").assertDoesNotExist()
         composeTestRule.onNodeWithText("Play again").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Recent events").assertDoesNotExist()
+    }
+
+    @Test
+    fun `toggling fullscreen neither recreates nor releases the live player`() = runTest {
+        val gateway = RoutingTsnetGateway()
+        val events = createEventsController(eventsGetter())
+
+        composeTestRule.setContent { screen(gateway, events) }
+        composeTestRule.waitForIdle()
+        advanceUntilIdle()
+        composeTestRule.waitForIdle()
+
+        fun logLines(containing: String): Int = ShadowLog.getLogs().count {
+            it.tag == "Hearthlane" && it.msg.contains(containing)
+        }
+
+        // The initial entry created exactly one player and released nothing.
+        val createdBefore = logLines("player created for transport=")
+        val releasedBefore = logLines("player released")
+        assertTrue("the live view must have created a player", createdBefore >= 1)
+        assertEquals("no player is released while the screen is open", 0, releasedBefore)
+
+        // Enter fullscreen: a presentation-only change, the player must survive
+        // (same instance, same stream session).
+        composeTestRule.onNodeWithContentDescription("Enter fullscreen").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Exit fullscreen").assertIsDisplayed()
+
+        // Exit fullscreen: again presentation-only.
+        composeTestRule.onNodeWithContentDescription("Exit fullscreen").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Enter fullscreen").assertIsDisplayed()
+
+        // Repeated toggles must never accumulate players or releases.
+        repeat(3) {
+            composeTestRule.onNodeWithContentDescription("Enter fullscreen").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithContentDescription("Exit fullscreen").assertIsDisplayed()
+            composeTestRule.onNodeWithContentDescription("Exit fullscreen").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithContentDescription("Enter fullscreen").assertIsDisplayed()
+        }
+
+        assertEquals(
+            "fullscreen toggles must never create another player",
+            createdBefore,
+            logLines("player created for transport="),
+        )
+        assertEquals(
+            "fullscreen toggles must never release the player",
+            releasedBefore,
+            logLines("player released"),
+        )
     }
 
     @Composable

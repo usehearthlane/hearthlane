@@ -4,7 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -51,9 +52,13 @@ import org.hearthlane.thumbnail.CameraThumbnailModelFactory
  * an intermediate destination). The toolbar only carries the screen's
  * navigation (back); no playback or event actions are added.
  *
- * In landscape and fullscreen the video dominates the screen (the list is a
- * portrait concern). The [RecentEventsController] is owned by the caller so it
- * survives recomposition and follows the camera context.
+ * Fullscreen is a PRESENTATION-only transition, never a playback lifecycle
+ * transition: the [LiveView] (and therefore the player and its go2rtc session)
+ * is composed from one stable slot in every mode, so entering or exiting
+ * fullscreen only changes the chrome (toolbar, system bars, orientation,
+ * insets). In landscape and fullscreen the video dominates the screen (the
+ * list is a portrait concern). The [RecentEventsController] is owned by the
+ * caller so it survives recomposition and follows the camera context.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,50 +122,46 @@ internal fun LiveScreen(
         }
     }
 
-    if (fullscreen) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            LiveView(
-                cameraId = cameraId,
-                baseUrl = baseUrl,
-                gateway = gateway,
-                transport = transport,
-                qualityMode = qualityMode,
-                connectAttempt = connectAttempt,
-                networkTick = networkTick,
-                modifier = Modifier.fillMaxSize(),
-                playbackSnapshotStore = playbackSnapshotStore,
-                fullscreen = true,
-                onToggleFullscreen = { fullscreen = false },
-            )
-        }
-        return
+    // Fullscreen is a PRESENTATION-only transition. The [LiveView] below is
+    // composed from one stable slot in every mode, so entering or exiting
+    // fullscreen never disposes it: the player, its HLS session and the
+    // discovery flow all survive the switch. Only the chrome changes (toolbar
+    // hidden, system bars hidden, orientation to landscape, insets zeroed).
+    val contentInsets = if (fullscreen) {
+        WindowInsets(0, 0, 0, 0)
+    } else {
+        ScaffoldDefaults.contentWindowInsets
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(displayName) },
-                colors = if (isLandscape) {
-                    TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    )
-                } else {
-                    TopAppBarDefaults.topAppBarColors()
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back_button),
+            if (!fullscreen) {
+                TopAppBar(
+                    title = { Text(displayName) },
+                    colors = if (isLandscape) {
+                        TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
                         )
-                    }
-                },
-            )
+                    } else {
+                        TopAppBarDefaults.topAppBarColors()
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.back_button),
+                            )
+                        }
+                    },
+                )
+            }
         },
+        contentWindowInsets = contentInsets,
     ) { innerPadding ->
         // One scrollable list: the Live player on top, the recent events (with
         // day grouping and pagination) below. In any orientation the user can
-        // scroll to reach the events; fullscreen is a separate modality.
+        // scroll to reach the events; fullscreen is the same screen with the
+        // player filling the viewport and the events omitted.
         LazyColumn(
             state = rememberLazyListState(),
             modifier = Modifier
@@ -176,21 +177,27 @@ internal fun LiveScreen(
                     connectAttempt = connectAttempt,
                     networkTick = networkTick,
                     qualityMode = qualityMode,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = if (fullscreen) {
+                        Modifier.fillParentMaxSize()
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
                     playbackSnapshotStore = playbackSnapshotStore,
-                    fullscreen = false,
-                    onToggleFullscreen = { fullscreen = true },
+                    fullscreen = fullscreen,
+                    onToggleFullscreen = { fullscreen = !fullscreen },
                 )
             }
-            recentEventsItems(
-                state = eventsState,
-                thumbnailFactory = thumbnailFactory,
-                snapshotImageLoader = snapshotImageLoader,
-                baseUrl = baseUrl,
-                controller = eventsController,
-                onEventSelected = onEventSelected,
-                dayGroupLabel = dayGroupLabel,
-            )
+            if (!fullscreen) {
+                recentEventsItems(
+                    state = eventsState,
+                    thumbnailFactory = thumbnailFactory,
+                    snapshotImageLoader = snapshotImageLoader,
+                    baseUrl = baseUrl,
+                    controller = eventsController,
+                    onEventSelected = onEventSelected,
+                    dayGroupLabel = dayGroupLabel,
+                )
+            }
         }
     }
 }

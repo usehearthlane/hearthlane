@@ -527,6 +527,7 @@ internal fun LiveView(
             recoveryExhausted = recoveryExhausted,
             onRetry = onRetry,
             onToggleFullscreen = onToggleFullscreen,
+            modifier = modifier,
         )
     } else {
         LiveViewPortrait(
@@ -634,8 +635,9 @@ private fun LiveViewFullscreen(
     recoveryExhausted: Boolean,
     onRetry: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         when {
             recoveryExhausted && !unavailable -> {
                 Column(
