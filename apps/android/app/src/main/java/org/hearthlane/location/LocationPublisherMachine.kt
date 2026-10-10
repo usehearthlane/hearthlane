@@ -2,13 +2,18 @@ package org.hearthlane.location
 
 /**
  * Pure V2 publish machine: serialized publish decisions, latest-useful pending,
- * client ordering guard, transport backoff and presence semantics.
+ * client ordering guard and transport backoff.
  *
  * The machine owns ALL location state and is driven by [MachineCommand]s. Its
  * [step] is a pure transition returning the next state plus [MachineAction]s
- * (publish position / publish presence). The runner (an actor coroutine)
- * executes actions and feeds [MachineCommand.PublishResult] back, so two
- * concurrent state-machine publications can never reorder location state.
+ * (publish a position). The runner (an actor coroutine) executes actions and
+ * feeds [MachineCommand.PublishResult] back, so two concurrent state-machine
+ * publications can never reorder location state.
+ *
+ * Location updates are movement-driven (or a material accuracy improvement, or
+ * the initial fix), never time-driven: the machine never re-publishes an
+ * unchanged position. Device presence is an independent dimension handled by
+ * [PresenceHeartbeat], which never touches this machine.
  *
  * Time model: [step] receives a monotonic clock (`elapsedRealtime`-derived)
  * `nowMs`. Fix ages combine the age recorded at read time with the time the
@@ -27,7 +32,6 @@ internal enum class PublishDecisionReason(val publishes: Boolean) {
     FIRST(true),
     MOVEMENT(true),
     MATERIAL_ACCURACY_UPGRADE(true),
-    PRESENCE(true),
     STALE(false),
     UNKNOWN_ACCURACY(false),
     BAD_ACCURACY(false),
@@ -37,7 +41,6 @@ internal enum class PublishDecisionReason(val publishes: Boolean) {
     BACKOFF(false),
     BACKOFF_FLOOR(false),
     ORDERING_REJECTED(false),
-    PRESENCE_NOT_DUE(false),
     NO_PENDING(false),
 }
 
@@ -98,7 +101,6 @@ internal data class MachineState(
     val lastFailureAtMs: Long? = null,
     val lastNetworkAttemptAtMs: Long? = null,
     val lastNetworkSuccessAtMs: Long? = null,
-    val lastPresenceAtMs: Long? = null,
     /**
      * Highest `recordedAtEpochMs` the relay has rejected as out of order (plus
      * the client-side ordering guard). Any fix at or older than this floor is
@@ -107,23 +109,14 @@ internal data class MachineState(
      * position is published successfully.
      */
     val orderingFloorRecordedAtMs: Long? = null,
-    /**
-     * True after an ordering rejection: the relay holds a newer position, so
-     * re-sending the stored presence would also be stale. Presence is deferred
-     * until a newer position is published successfully. Never a transport
-     * failure signal.
-     */
-    val presenceSuppressed: Boolean = false,
     /** Permanent ordering rejections observed (never counted as failures). */
     val orderingRejectedCount: Int = 0,
     val publishCount: Int = 0,
-    val presenceCount: Int = 0,
     val lastDecision: PublishDecisionReason? = null,
     /** Displacement of the last assessed fix from the published baseline. */
     val lastPublishDistanceMeters: Double? = null,
     /** Adaptive threshold used by the last movement assessment. */
     val lastEffectiveThresholdMeters: Double? = null,
-    val lastPresenceDecision: PublishDecisionReason? = null,
     val lastFixDecision: FixDecisionReason? = null,
     val lastPendingDecision: FixDecisionReason? = null,
 )
@@ -133,17 +126,14 @@ internal sealed interface MachineCommand {
     /** A freshly read fix (the runner acquired it through the one-shot loop). */
     data class Fix(val fix: PositionFix) : MachineCommand
 
-    /** Periodic time driver: backoff expiry, regular publish, presence. */
+    /** Periodic time driver: backoff expiry and stale-pending cleanup. */
     data object Tick : MachineCommand
 
     /** Explicit request (PUBLISH_NOW / user action). */
     data object PublishNow : MachineCommand
 
     /** Outcome of an executed action, fed back by the runner. */
-    data class PublishResult(
-        val outcome: PublishOutcome,
-        val kind: PublishKind,
-    ) : MachineCommand
+    data class PublishResult(val outcome: PublishOutcome) : MachineCommand
 
     /** ConnectivityManager-confirmed network regained / real transport change. */
     data object NetworkRegained : MachineCommand
@@ -154,12 +144,9 @@ internal sealed interface MachineCommand {
 
 internal enum class PublishOutcome { SUCCESS, FAILURE, ORDERING_REJECTED }
 
-internal enum class PublishKind { POSITION, PRESENCE }
-
 /** Actions the runner must execute after a transition. */
 internal sealed interface MachineAction {
     data class PublishPosition(val pending: PendingFix) : MachineAction
-    data class PublishPresence(val position: PublishedPosition) : MachineAction
 }
 
 /** Outcome of a position-publish assessment (decision + event fields). */
@@ -233,7 +220,7 @@ internal class LocationPublisherMachine(
         val backoff = s.backoffUntilMs
         if (backoff != null) {
             if (nowMs < backoff) {
-                // Still backing off: no network, presence deferred.
+                // Still backing off: no network.
                 return MachineTransition(s, emptyList())
             }
             // The window is over. The failure count is KEPT so a failed retry
@@ -264,20 +251,7 @@ internal class LocationPublisherMachine(
                 decision = decision,
             )
         }
-
-        // 4. Presence (never in the same step as a position publish: the
-        //    position success refreshes the presence eligibility window).
-        val presence = assessPresence(s, nowMs)
-        s = s.copy(lastPresenceDecision = presence.reason)
-        return if (presence.shouldPublish) {
-            MachineTransition(
-                s,
-                listOf(MachineAction.PublishPresence(s.lastPublished!!)),
-                decision = decision,
-            )
-        } else {
-            MachineTransition(s, emptyList(), decision = decision)
-        }
+        return MachineTransition(s, emptyList(), decision = decision)
     }
 
     /** Reset events: PublishNow / NetworkRegained / map opened. */
@@ -307,7 +281,7 @@ internal class LocationPublisherMachine(
         command: MachineCommand.PublishResult,
         nowMs: Long,
     ): MachineTransition = when {
-        command.outcome == PublishOutcome.SUCCESS && command.kind == PublishKind.POSITION -> {
+        command.outcome == PublishOutcome.SUCCESS -> {
             val pending = state.pending ?: return MachineTransition(state, emptyList())
             MachineTransition(
                 state = state.copy(
@@ -325,55 +299,28 @@ internal class LocationPublisherMachine(
                     lastNetworkAttemptAtMs = nowMs,
                     lastNetworkSuccessAtMs = nowMs,
                     // A newer position is now stored at the relay, so any stale
-                    // ordering floor is obsolete and presence is meaningful again.
+                    // ordering floor is obsolete.
                     orderingFloorRecordedAtMs = null,
-                    presenceSuppressed = false,
                     publishCount = state.publishCount + 1,
                 ),
                 emptyList(),
             )
         }
-        command.outcome == PublishOutcome.SUCCESS && command.kind == PublishKind.PRESENCE -> MachineTransition(
-            state = state.copy(
-                consecutiveFailures = 0,
-                backoffUntilMs = null,
-                lastFailureAtMs = null,
-                lastNetworkAttemptAtMs = nowMs,
-                lastNetworkSuccessAtMs = nowMs,
-                lastPresenceAtMs = nowMs,
-                presenceSuppressed = false,
-                presenceCount = state.presenceCount + 1,
-            ),
-            emptyList(),
-        )
         command.outcome == PublishOutcome.ORDERING_REJECTED -> {
             // A permanent, per-fix rejection: the relay is reachable and simply
             // holds a newer position. It MUST NOT advance backoff, count as a
             // failure, clear the pending slot via success, or be retried.
-            val rejectedRecordedAtMs = when (command.kind) {
-                PublishKind.POSITION -> state.pending?.fix?.recordedAtEpochMs
-                PublishKind.PRESENCE -> state.lastPublished?.recordedAtEpochMs
-            }
+            val rejectedRecordedAtMs = state.pending?.fix?.recordedAtEpochMs
             val floor = listOfNotNull(state.orderingFloorRecordedAtMs, rejectedRecordedAtMs).maxOrNull()
             MachineTransition(
                 state = state.copy(
                     // Drop the rejected position so the machine cannot publish it
                     // again; a newer accepted fix replaces the empty slot.
-                    pending = if (command.kind == PublishKind.POSITION) null else state.pending,
+                    pending = null,
                     orderingFloorRecordedAtMs = floor,
-                    presenceSuppressed = true,
                     orderingRejectedCount = state.orderingRejectedCount + 1,
                     lastNetworkAttemptAtMs = nowMs,
-                    lastDecision = if (command.kind == PublishKind.POSITION) {
-                        PublishDecisionReason.ORDERING_REJECTED
-                    } else {
-                        state.lastDecision
-                    },
-                    lastPresenceDecision = if (command.kind == PublishKind.PRESENCE) {
-                        PublishDecisionReason.ORDERING_REJECTED
-                    } else {
-                        state.lastPresenceDecision
-                    },
+                    lastDecision = PublishDecisionReason.ORDERING_REJECTED,
                 ),
                 emptyList(),
             )
@@ -560,46 +507,6 @@ internal class LocationPublisherMachine(
             PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD,
             distanceMeters = distance,
             effectiveThresholdMeters = required,
-            sinceLastAttemptMs = sinceAttempt,
-            sinceLastSuccessMs = sinceSuccess,
-        )
-    }
-
-    /**
-     * Presence eligibility. Presence re-PUTs the last successfully published
-     * position unchanged (identical recordedAtEpochMs); it is best-effort,
-     * deferred during backoff and redundant within
-     * [LocationPolicy.PRESENCE_ELIGIBLE_AGE_MS] of any network success.
-     */
-    private fun assessPresence(state: MachineState, nowMs: Long): PublishDecision {
-        val published = state.lastPublished
-            ?: return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
-        if (state.presenceSuppressed) {
-            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
-        }
-        val backoff = state.backoffUntilMs
-        if (backoff != null && nowMs < backoff) {
-            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
-        }
-        val lastFailure = state.lastFailureAtMs
-        if (lastFailure != null && nowMs - lastFailure < LocationPolicy.BACKOFF_FLOOR_MS) {
-            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
-        }
-        val sinceAttempt = state.lastNetworkAttemptAtMs?.let { nowMs - it }
-        if (sinceAttempt != null && sinceAttempt < LocationPolicy.BACKOFF_FLOOR_MS) {
-            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE, sinceLastAttemptMs = sinceAttempt)
-        }
-        val sinceSuccess = state.lastNetworkSuccessAtMs?.let { nowMs - it } ?: Long.MAX_VALUE
-        if (sinceSuccess < LocationPolicy.PRESENCE_ELIGIBLE_AGE_MS) {
-            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE, sinceLastSuccessMs = sinceSuccess)
-        }
-        val sincePresence = state.lastPresenceAtMs?.let { nowMs - it } ?: Long.MAX_VALUE
-        if (sincePresence < LocationPolicy.PRESENCE_INTERVAL_MS) {
-            return PublishDecision(false, PublishDecisionReason.PRESENCE_NOT_DUE)
-        }
-        return PublishDecision(
-            true,
-            PublishDecisionReason.PRESENCE,
             sinceLastAttemptMs = sinceAttempt,
             sinceLastSuccessMs = sinceSuccess,
         )

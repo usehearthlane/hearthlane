@@ -1,9 +1,10 @@
 package org.hearthlane.location
 
+import org.hearthlane.core.relay.DeviceInfo
 import org.hearthlane.core.relay.DeviceLocation
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.core.relay.LocationFreshnessRules
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.core.relay.RelayClient
 import kotlinx.coroutines.CancellationException
 
@@ -30,10 +31,10 @@ sealed interface PositionState {
 
 /**
  * One device on the Locations screen. Position and presence are independent
- * dimensions: [position] is classified from `recordedAt` only, [presence] from
- * `publishedAt` only.
+ * dimensions: [position] is classified from `recordedAt` only, [presence] is
+ * the relay-reported connectivity (aged locally via [lastSeenAtEpochMs]).
  *
- * The raw [publishedAtEpochMs] is kept so the UI can re-classify presence (and
+ * The raw [lastSeenAtEpochMs] is kept so the UI can re-classify presence (and
  * position, via [PositionState.Known.recordedAtEpochMs]) locally as time passes
  * without another relay request.
  */
@@ -42,8 +43,10 @@ data class DeviceLocationState(
     /** Nickname when configured, otherwise the device's own identifier. */
     val label: String,
     val position: PositionState,
-    val publishedAtEpochMs: Long?,
-    val presence: PresenceFreshness,
+    /** Relay-reported device connectivity. */
+    val presence: DevicePresence,
+    /** Server-received time of the last qualifying activity, when known. */
+    val lastSeenAtEpochMs: Long?,
 )
 
 /** A device that should be plotted on the map (a current, plottable position). */
@@ -70,7 +73,7 @@ fun DeviceLocationState.resolvedAt(nowEpochMs: Long): DeviceLocationState {
     }
     return copy(
         position = position,
-        presence = LocationFreshnessRules.presenceFreshness(publishedAtEpochMs, nowEpochMs),
+        presence = LocationFreshnessRules.devicePresence(presence, lastSeenAtEpochMs, nowEpochMs),
     )
 }
 
@@ -177,25 +180,24 @@ class LocationsQuery(
                     errorMessage = e.message ?: "fetching location failed",
                 )
             }
-            states += stateFor(device.deviceId, device.nickname, location, now)
+            states += stateFor(device, location, now)
         }
         return MapQueryResult(MapQueryStatus.OK, devices = states)
     }
 
     private fun stateFor(
-        deviceId: String,
-        nickname: String?,
+        device: DeviceInfo,
         location: DeviceLocation?,
         nowEpochMs: Long,
     ): DeviceLocationState {
-        val label = nickname ?: deviceId
+        val label = device.nickname ?: device.deviceId
         if (location == null) {
             return DeviceLocationState(
-                deviceId = deviceId,
+                deviceId = device.deviceId,
                 label = label,
                 position = PositionState.None,
-                publishedAtEpochMs = null,
-                presence = PresenceFreshness.UNKNOWN,
+                presence = device.presence,
+                lastSeenAtEpochMs = device.lastSeenAtEpochMs,
             )
         }
         val position = if (LocationFreshnessRules.hasUsableRecordedAt(location.recordedAtEpochMs)) {
@@ -211,11 +213,11 @@ class LocationsQuery(
             PositionState.None
         }
         return DeviceLocationState(
-            deviceId = deviceId,
+            deviceId = device.deviceId,
             label = label,
             position = position,
-            publishedAtEpochMs = location.publishedAtEpochMs,
-            presence = LocationFreshnessRules.presenceFreshness(location.publishedAtEpochMs, nowEpochMs),
+            presence = device.presence,
+            lastSeenAtEpochMs = device.lastSeenAtEpochMs,
         )
     }
 }

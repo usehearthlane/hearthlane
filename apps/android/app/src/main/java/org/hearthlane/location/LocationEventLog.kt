@@ -64,6 +64,7 @@ object LocationEventLog {
     const val EVENT_SSE_RECONNECT = "sse-reconnect"
     const val EVENT_SSE_SYNC_REQUEST = "sse-sync-request"
     const val EVENT_SSE_LOCATION_UPDATED = "sse-location-updated"
+    const val EVENT_SSE_PRESENCE_UPDATED = "sse-presence-updated"
 
     /** Emits [event] through logcat with the shared tag. */
     fun emit(event: LocationEvent) {

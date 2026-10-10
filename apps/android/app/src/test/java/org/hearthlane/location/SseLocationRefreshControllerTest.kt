@@ -75,6 +75,18 @@ class SseLocationRefreshControllerTest {
     }
 
     @Test
+    fun `presence updated triggers an SSE event synchronization`() = runTest {
+        val c = controller(
+            backgroundScope,
+            { connectedSource(listOf(RelaySseEvent.PresenceUpdated("d1"))) },
+        )
+        c.start()
+        runCurrent()
+        assertEquals(listOf(MapQueryReason.INITIAL, MapQueryReason.SSE_EVENT), reasons)
+        assertEquals(2, SseDiagnosticsMonitor.state.value.syncCount)
+    }
+
+    @Test
     fun `stream end triggers a reconnection and a full resync`() = runTest {
         var call = 0
         val provider: suspend () -> RelayEventSource = {

@@ -1,7 +1,7 @@
 package org.hearthlane.ui.locations
 
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.location.DeviceLocationState
 import org.hearthlane.location.DeviceMarker
 import org.hearthlane.location.PositionState
@@ -24,7 +24,7 @@ class LocationDetailFormatTest {
         accuracy: Float = 18.4f,
         latitude: Double = -23.550520,
         longitude: Double = -46.633308,
-        presence: PresenceFreshness = PresenceFreshness.RECENT,
+        presence: DevicePresence = DevicePresence.ONLINE,
     ) = DeviceLocationState(
         deviceId = deviceId,
         label = "Hall",
@@ -35,15 +35,15 @@ class LocationDetailFormatTest {
             recordedAtEpochMs = 1_700_000_000_000L,
             freshness = freshness,
         ),
-        publishedAtEpochMs = 1_700_000_000_500L,
+        lastSeenAtEpochMs = 1_700_000_000_500L,
         presence = presence,
     )
 
-    private fun noPosition(presence: PresenceFreshness = PresenceFreshness.UNKNOWN) = DeviceLocationState(
+    private fun noPosition(presence: DevicePresence = DevicePresence.UNKNOWN) = DeviceLocationState(
         deviceId = "d1",
         label = "Hall",
         position = PositionState.None,
-        publishedAtEpochMs = null,
+        lastSeenAtEpochMs = null,
         presence = presence,
     )
 
@@ -150,22 +150,22 @@ class LocationDetailFormatTest {
 
     @Test
     fun `no-position device offers no coordinates and no copy`() {
-        val detail = buildDeviceDetail(noPosition(presence = PresenceFreshness.RECENT))
+        val detail = buildDeviceDetail(noPosition(presence = DevicePresence.ONLINE))
 
         assertNull(detail.positionFreshness)
         assertNull("a device with no position must not invent coordinates", detail.coordinates)
         assertFalse("copy must be disabled without a location", detail.canCopy)
-        assertEquals(PresenceFreshness.RECENT, detail.presence)
+        assertEquals(DevicePresence.ONLINE, detail.presence)
     }
 
     @Test
     fun `presence is carried independently of the position`() {
         val detail = buildDeviceDetail(
-            device(freshness = PositionFreshness.UNKNOWN, presence = PresenceFreshness.OLD),
+            device(freshness = PositionFreshness.UNKNOWN, presence = DevicePresence.OFFLINE),
         )
 
         assertEquals(PositionFreshness.UNKNOWN, detail.positionFreshness)
-        assertEquals(PresenceFreshness.OLD, detail.presence)
+        assertEquals(DevicePresence.OFFLINE, detail.presence)
     }
 
     @Test
@@ -267,7 +267,7 @@ class LocationDetailFormatTest {
 
     @Test
     fun `no-position device does not support navigation`() {
-        val detail = buildDeviceDetail(noPosition(presence = PresenceFreshness.RECENT))
+        val detail = buildDeviceDetail(noPosition(presence = DevicePresence.ONLINE))
         assertFalse(detail.canNavigate)
         assertNull(detail.latitude)
         assertNull(detail.longitude)

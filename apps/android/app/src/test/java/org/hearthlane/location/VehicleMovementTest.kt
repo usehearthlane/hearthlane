@@ -253,7 +253,7 @@ class VehicleMovementTest {
         assertEquals(PublishDecisionReason.MOVEMENT, fail.decision?.reason)
         state = machine.step(
             fail.state,
-            MachineCommand.PublishResult(PublishOutcome.FAILURE, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.FAILURE),
             nowMs = 4_000L,
         ).state
 
@@ -276,7 +276,7 @@ class VehicleMovementTest {
 
         state = machine.step(
             retry.state,
-            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.SUCCESS),
             nowMs = 64_000L,
         ).state
         assertEquals("only the newest fix is stored", latB, state.lastPublished!!.latitude, 0.0)

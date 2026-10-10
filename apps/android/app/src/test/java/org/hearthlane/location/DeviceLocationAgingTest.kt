@@ -1,7 +1,7 @@
 package org.hearthlane.location
 
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,7 +19,7 @@ class DeviceLocationAgingTest {
     private val minute = 60_000L
     private val t = 1_700_000_000_000L
 
-    private fun knownState(recordedAt: Long, publishedAt: Long? = null) = DeviceLocationState(
+    private fun knownState(recordedAt: Long, lastSeen: Long? = null) = DeviceLocationState(
         deviceId = "d1",
         label = "d1",
         position = PositionState.Known(
@@ -29,16 +29,16 @@ class DeviceLocationAgingTest {
             recordedAtEpochMs = recordedAt,
             freshness = PositionFreshness.AVAILABLE,
         ),
-        publishedAtEpochMs = publishedAt,
-        presence = PresenceFreshness.RECENT,
+        presence = if (lastSeen != null) DevicePresence.ONLINE else DevicePresence.UNKNOWN,
+        lastSeenAtEpochMs = lastSeen,
     )
 
-    private fun noneState(publishedAt: Long? = null) = DeviceLocationState(
+    private fun noneState(lastSeen: Long? = null) = DeviceLocationState(
         deviceId = "d1",
         label = "d1",
         position = PositionState.None,
-        publishedAtEpochMs = publishedAt,
-        presence = PresenceFreshness.UNKNOWN,
+        presence = if (lastSeen != null) DevicePresence.ONLINE else DevicePresence.UNKNOWN,
+        lastSeenAtEpochMs = lastSeen,
     )
 
     private fun DeviceLocationState.position(): PositionFreshness? =
@@ -57,24 +57,43 @@ class DeviceLocationAgingTest {
     }
 
     @Test
-    fun `presence ages locally across its threshold`() {
-        val state = knownState(recordedAt = t, publishedAt = t)
+    fun `presence ages locally across the ninety second threshold`() {
+        val state = knownState(recordedAt = t, lastSeen = t)
 
-        assertEquals(PresenceFreshness.RECENT, state.resolvedAt(t + 29 * minute + 59_000L).presence)
-        assertEquals(PresenceFreshness.OLD, state.resolvedAt(t + 30 * minute + 1_000L).presence)
+        // The threshold is inclusive: exactly 90 s is still online.
+        assertEquals(DevicePresence.ONLINE, state.resolvedAt(t + 90_000L).presence)
+        assertEquals(DevicePresence.OFFLINE, state.resolvedAt(t + 90_001L).presence)
+    }
+
+    @Test
+    fun `unknown presence is never upgraded locally`() {
+        val state = knownState(recordedAt = t, lastSeen = null)
+        assertEquals(DevicePresence.UNKNOWN, state.resolvedAt(t + 5 * minute).presence)
+    }
+
+    @Test
+    fun `offline presence stays offline locally`() {
+        val state = DeviceLocationState(
+            deviceId = "d1",
+            label = "d1",
+            position = PositionState.None,
+            presence = DevicePresence.OFFLINE,
+            lastSeenAtEpochMs = t,
+        )
+        assertEquals(DevicePresence.OFFLINE, state.resolvedAt(t + minute).presence)
     }
 
     // ---- Combination matrix: presence never changes position ----
 
     private fun assertCombo(
         recordedAtAgeMs: Long,
-        publishedAtAgeMs: Long?,
+        lastSeenAgeMs: Long?,
         expectedPosition: PositionFreshness,
-        expectedPresence: PresenceFreshness,
+        expectedPresence: DevicePresence,
     ) {
         val state = knownState(
             recordedAt = t,
-            publishedAt = publishedAtAgeMs?.let { t + recordedAtAgeMs - it },
+            lastSeen = lastSeenAgeMs?.let { t + recordedAtAgeMs - it },
         )
         val resolved = state.resolvedAt(t + recordedAtAgeMs)
         assertEquals("position", expectedPosition, resolved.position())
@@ -83,43 +102,43 @@ class DeviceLocationAgingTest {
 
     @Test
     fun `available position combinations`() {
-        assertCombo(5 * minute, 2 * minute, PositionFreshness.AVAILABLE, PresenceFreshness.RECENT)
-        assertCombo(5 * minute, 45 * minute, PositionFreshness.AVAILABLE, PresenceFreshness.OLD)
-        assertCombo(5 * minute, null, PositionFreshness.AVAILABLE, PresenceFreshness.UNKNOWN)
+        assertCombo(5 * minute, 30_000L, PositionFreshness.AVAILABLE, DevicePresence.ONLINE)
+        assertCombo(5 * minute, 5 * minute, PositionFreshness.AVAILABLE, DevicePresence.OFFLINE)
+        assertCombo(5 * minute, null, PositionFreshness.AVAILABLE, DevicePresence.UNKNOWN)
     }
 
     @Test
     fun `stale position combinations`() {
-        assertCombo(25 * minute, 2 * minute, PositionFreshness.STALE, PresenceFreshness.RECENT)
-        assertCombo(25 * minute, 45 * minute, PositionFreshness.STALE, PresenceFreshness.OLD)
-        assertCombo(25 * minute, null, PositionFreshness.STALE, PresenceFreshness.UNKNOWN)
+        assertCombo(25 * minute, 30_000L, PositionFreshness.STALE, DevicePresence.ONLINE)
+        assertCombo(25 * minute, 5 * minute, PositionFreshness.STALE, DevicePresence.OFFLINE)
+        assertCombo(25 * minute, null, PositionFreshness.STALE, DevicePresence.UNKNOWN)
     }
 
     @Test
     fun `unknown position combinations`() {
-        assertCombo(2 * 60 * minute, 2 * minute, PositionFreshness.UNKNOWN, PresenceFreshness.RECENT)
-        assertCombo(2 * 60 * minute, 45 * minute, PositionFreshness.UNKNOWN, PresenceFreshness.OLD)
-        assertCombo(2 * 60 * minute, null, PositionFreshness.UNKNOWN, PresenceFreshness.UNKNOWN)
+        assertCombo(2 * 60 * minute, 30_000L, PositionFreshness.UNKNOWN, DevicePresence.ONLINE)
+        assertCombo(2 * 60 * minute, 5 * minute, PositionFreshness.UNKNOWN, DevicePresence.OFFLINE)
+        assertCombo(2 * 60 * minute, null, PositionFreshness.UNKNOWN, DevicePresence.UNKNOWN)
     }
 
     @Test
     fun `no position combinations keep presence independent`() {
-        assertEquals(PresenceFreshness.RECENT, noneState(publishedAt = t).resolvedAt(t + 2 * minute).presence)
-        assertEquals(PresenceFreshness.OLD, noneState(publishedAt = t).resolvedAt(t + 45 * minute).presence)
-        assertEquals(PresenceFreshness.UNKNOWN, noneState(publishedAt = null).resolvedAt(t + 2 * minute).presence)
-        assertNull(noneState(publishedAt = t).resolvedAt(t + 2 * minute).position())
+        assertEquals(DevicePresence.ONLINE, noneState(lastSeen = t).resolvedAt(t + 30_000L).presence)
+        assertEquals(DevicePresence.OFFLINE, noneState(lastSeen = t).resolvedAt(t + 5 * minute).presence)
+        assertEquals(DevicePresence.UNKNOWN, noneState(lastSeen = null).resolvedAt(t + 30_000L).presence)
+        assertNull(noneState(lastSeen = t).resolvedAt(t + 30_000L).position())
     }
 
     @Test
     fun `presence never alters position freshness`() {
         val recordedAt = t
         val now = t + 25 * minute
-        val withRecentPresence = knownState(recordedAt, publishedAt = now - 2 * minute).resolvedAt(now)
-        val withOldPresence = knownState(recordedAt, publishedAt = t - 45 * minute).resolvedAt(now)
-        val withNoPresence = knownState(recordedAt, publishedAt = null).resolvedAt(now)
+        val withOnlinePresence = knownState(recordedAt, lastSeen = now - 30_000L).resolvedAt(now)
+        val withOfflinePresence = knownState(recordedAt, lastSeen = t - 45 * minute).resolvedAt(now)
+        val withNoPresence = knownState(recordedAt, lastSeen = null).resolvedAt(now)
 
-        assertEquals(PositionFreshness.STALE, withRecentPresence.position())
-        assertEquals(PositionFreshness.STALE, withOldPresence.position())
+        assertEquals(PositionFreshness.STALE, withOnlinePresence.position())
+        assertEquals(PositionFreshness.STALE, withOfflinePresence.position())
         assertEquals(PositionFreshness.STALE, withNoPresence.position())
     }
 

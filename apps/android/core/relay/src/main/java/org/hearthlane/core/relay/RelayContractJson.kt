@@ -32,7 +32,37 @@ data class DeviceLocation(
 data class DeviceInfo(
     val deviceId: String,
     val nickname: String? = null,
+    /** Device connectivity as reported by the relay (authoritative). */
+    val presence: DevicePresence = DevicePresence.UNKNOWN,
+    /** Server-received time of the last qualifying activity, when known. */
+    val lastSeenAtEpochMs: Long? = null,
 )
+
+/**
+ * Device presence as reported by the relay's `GET /devices` list. It is an
+ * independent dimension from location freshness: an online device may have no
+ * recent (or any) GPS position, and a device with a fresh position may be
+ * offline.
+ */
+enum class DevicePresence {
+    /** Qualifying activity within the relay's TTL. */
+    ONLINE,
+
+    /** No qualifying activity within the relay's TTL. */
+    OFFLINE,
+
+    /** The relay has no last-seen evidence yet. */
+    UNKNOWN;
+
+    companion object {
+        /** Parses the contract string; anything unrecognized is [UNKNOWN]. */
+        fun fromWire(raw: String?): DevicePresence = when (raw) {
+            "online" -> ONLINE
+            "offline" -> OFFLINE
+            else -> UNKNOWN
+        }
+    }
+}
 
 /** Contract JSON: parses the relay response shapes and builds request bodies. */
 object RelayContractJson {
@@ -93,6 +123,8 @@ object RelayContractJson {
         return DeviceInfo(
             deviceId = deviceId,
             nickname = stringField(raw, "nickname"),
+            presence = DevicePresence.fromWire(stringField(raw, "presence")),
+            lastSeenAtEpochMs = numberField(raw, "lastSeenAtEpochMs")?.toLong(),
         )
     }
 

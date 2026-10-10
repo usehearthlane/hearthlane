@@ -630,10 +630,10 @@ class BackgroundLocationPublisherTest {
         )
     }
 
-    // ------------------------------------------------------------ PRESENCE
+    // ------------------------------------------ STATIONARY, NO REPUBLISH
 
     @Test
-    fun `presence republishes the last position after five quiet minutes`() = runTest {
+    fun `a stationary publisher never republishes its position over time`() = runTest {
         val relay = FakeRelayClient()
         val clock = Clock()
         val events = mutableListOf<LocationEvent>()
@@ -644,22 +644,27 @@ class BackgroundLocationPublisherTest {
         pub.submitFix(sample(1.0, 100L).sample!!)
         runCurrent()
         assertEquals(1, pub.state.value.publishCount)
-        assertEquals(0, pub.state.value.presenceCount)
+        assertEquals(1, relay.publishAttempts)
+        events.clear()
 
-        // Five quiet minutes: the machine Tick alone drives presence — no
-        // location acquisition is forced.
-        tick(clock, 300_000L)
+        // Hours of quiet time: the periodic Tick never produces a position
+        // publish (movement-driven only; no legacy 15-minute re-publish).
+        clock.ms = 4 * 60 * 60_000L
+        pub.submitFix(sample(1.0, 100L).sample!!) // same position, hours later
+        runCurrent()
+        tick(clock, 4 * 60 * 60_000L)
         runCurrent()
 
-        assertEquals("one presence after 5 quiet minutes", 1, pub.state.value.presenceCount)
-        assertEquals("presence re-PUTs the identical position", 1.0, relay.getLocation("d1")!!.latitude, 0.0)
-        assertEquals("presence keeps the identical recordedAt payload", 100L, relay.getLocation("d1")!!.recordedAtEpochMs)
-        assertEquals("presence count is not a position publish", 1, pub.state.value.publishCount)
-        assertEquals(PublishDecisionReason.PRESENCE.name, pub.state.value.lastPresenceDecision)
-        assertTrue("a presence decision event was emitted", events.any {
-            it.name == LocationEventLog.EVENT_PUBLISH_DECISION &&
-                it.fields.firstOrNull { f -> f.first == "reason" }?.second == PublishDecisionReason.PRESENCE.name
-        })
+        assertEquals("no time-driven republish", 1, pub.state.value.publishCount)
+        assertEquals("no additional relay writes", 1, relay.publishAttempts)
+        assertTrue(
+            "no decision during idle ticks may decide to publish",
+            events.none { e ->
+                e.name == LocationEventLog.EVENT_PUBLISH_DECISION &&
+                    e.fields.firstOrNull { f -> f.first == "decision" }?.second == "PUBLISH"
+            },
+        )
+        pub.stop()
     }
 
     // ------------------------------------------------------ SERIALIZATION
@@ -765,38 +770,6 @@ class BackgroundLocationPublisherTest {
         runCurrent()
         assertEquals(1, pub.state.value.publishCount)
         assertEquals(2.0, relay.getLocation("d1")!!.latitude, 0.0)
-        pub.stop()
-    }
-
-    @Test
-    fun `rejected heartbeat is not retried indefinitely`() = runTest {
-        val relay = FakeRelayClient()
-        val clock = Clock()
-        val pub = publisher(relay, clock = clock)
-
-        pub.start()
-        runCurrent()
-        pub.submitFix(sample(1.0, 100L).sample!!)
-        runCurrent()
-        assertEquals(1, pub.state.value.publishCount)
-        assertEquals(1, relay.publishAttempts)
-
-        // The relay now holds this same recordedAt as the newest (equal is a
-        // heartbeat); a stale presence would be rejected. Simulate the relay
-        // having moved ahead by rejecting at or below the stored timestamp.
-        relay.orderingRejectAtOrBelowEpochMs = 100L
-
-        tick(clock, 900_000L)
-        assertEquals("the heartbeat was attempted once", 2, relay.publishAttempts)
-        assertEquals("no presence success was recorded", 0, pub.state.value.presenceCount)
-        assertEquals(1, pub.state.value.orderingRejectedCount)
-        assertEquals("PRESENCE", pub.state.value.lastOrderingRejectedKind)
-        assertFalse("a rejected heartbeat is not a transport backoff", pub.state.value.backoffActive)
-
-        // It is never retried, even well past the presence interval.
-        tick(clock, 1_800_000L)
-        assertEquals("the stale heartbeat is never resent", 2, relay.publishAttempts)
-        assertEquals(0, pub.state.value.presenceCount)
         pub.stop()
     }
 }

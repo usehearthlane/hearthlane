@@ -63,8 +63,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.hearthlane.R
 import org.hearthlane.controller.RelayConnectionController
 import org.hearthlane.controller.RelayProbeReason
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.core.relay.RelayConnection
 import org.hearthlane.location.DeviceLocationState
 import org.hearthlane.location.LocationForegroundService
@@ -300,10 +300,10 @@ fun LocationsScreen(
             val selectedDevice = selectedDeviceId?.let { id ->
                 agedDevices.firstOrNull { it.deviceId == id }
             }
-            // Position age (from recordedAt) and presence age (from publishedAt)
-            // are separate lines; presence never alters the position text.
+            // Position age (from recordedAt) and device presence are separate lines;
+            // presence never alters the position text.
             val positionText = selectedDevice?.let { devicePositionText(it, nowMs) }
-            val presenceText = selectedDevice?.let { devicePresenceText(it, nowMs) }
+            val presence = selectedDevice?.presence
             StatusBanner(
                 refreshing = refreshing && agedDevices.isNotEmpty(),
                 showError = !refreshing && (queryFailed || relayUnreachable) && agedDevices.isNotEmpty(),
@@ -412,7 +412,7 @@ fun LocationsScreen(
                     DeviceDetailSheet(
                         detail = detail,
                         positionText = positionText,
-                        presenceText = presenceText,
+                        presence = presence,
                         onCopy = {
                             if (detail.coordinates != null) {
                                 clipboard.setText(AnnotatedString(detail.coordinates))
@@ -536,14 +536,57 @@ private fun devicePositionText(device: DeviceLocationState, nowMs: Long): String
 }
 
 /**
- * Device presence line, from `publishedAt` only. Omitted when there is no
- * valid publish timestamp; never inferred from the position.
+ * Device presence indicator. Independent from the position line: an online
+ * device is not implied to have a fresh GPS position. UNKNOWN (no authoritative
+ * evidence) renders nothing rather than a guessed Online/Offline.
  */
 @Composable
-private fun devicePresenceText(device: DeviceLocationState, nowMs: Long): String? {
-    val publishedAt = device.publishedAtEpochMs ?: return null
-    if (device.presence == PresenceFreshness.UNKNOWN) return null
-    return stringResource(R.string.locations_device_seen, ageAgo(nowMs - publishedAt))
+private fun PresenceStatus(presence: DevicePresence?, modifier: Modifier = Modifier) {
+    when (presence) {
+        DevicePresence.ONLINE -> PresenceBadge(
+            online = true,
+            label = stringResource(R.string.locations_online),
+            modifier = modifier,
+        )
+        DevicePresence.OFFLINE -> PresenceBadge(
+            online = false,
+            label = stringResource(R.string.locations_offline),
+            modifier = modifier,
+        )
+        DevicePresence.UNKNOWN, null -> Unit
+    }
+}
+
+/**
+ * One status badge: a filled dot for online and a hollow ring for offline, plus
+ * an explicit label, so status is never conveyed by color alone.
+ */
+@Composable
+private fun PresenceBadge(online: Boolean, label: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (online) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
@@ -606,8 +649,6 @@ private fun DeviceChip(
     onClick: () -> Unit,
 ) {
     val dotColor = DeviceColorResolver.colorFor(device.deviceId)
-    val stale = (device.position as? PositionState.Known)?.freshness == PositionFreshness.STALE
-    val badge = if (stale) stringResource(R.string.locations_status_stale) else null
     Surface(
         shape = CircleShape,
         color = if (selected) {
@@ -631,38 +672,25 @@ private fun DeviceChip(
                 text = device.label,
                 style = MaterialTheme.typography.labelMedium,
             )
-            if (badge != null) {
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
     }
 }
 
 /**
  * Compact detail sheet for the selected device, floating at the bottom over the
- * map. Shows nickname, freshness, precision, the coordinate pair and two
- * actions: copy and navigate (only when valid coordinates exist). The map stays
- * visible and dominant; there is no scrim or navigation.
+ * map. Shows nickname, the location-age line, the presence indicator, precision,
+ * the coordinate pair and the copy/navigate actions (when valid coordinates
+ * exist). The map stays visible and dominant; there is no scrim or navigation.
  */
 @Composable
 private fun DeviceDetailSheet(
     detail: DeviceDetailUiState,
     positionText: String?,
-    presenceText: String?,
+    presence: DevicePresence?,
     onCopy: () -> Unit,
     onNavigate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val statusLabel = if (detail.positionFreshness == PositionFreshness.STALE) {
-        stringResource(R.string.locations_status_stale)
-    } else {
-        null
-    }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -676,14 +704,6 @@ private fun DeviceDetailSheet(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (statusLabel != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
             if (positionText != null) {
                 Text(
@@ -692,13 +712,7 @@ private fun DeviceDetailSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (presenceText != null) {
-                Text(
-                    text = presenceText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            PresenceStatus(presence)
             Spacer(Modifier.height(4.dp))
             DetailRow(
                 label = stringResource(R.string.locations_precision_label),

@@ -2,6 +2,7 @@ package org.hearthlane.test
 
 import org.hearthlane.core.relay.DeviceInfo
 import org.hearthlane.core.relay.DeviceLocation
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.core.relay.RelayClient
 import org.hearthlane.core.relay.RelayOrderingRejectedException
 import kotlinx.coroutines.sync.Mutex
@@ -17,9 +18,23 @@ class FakeRelayClient : RelayClient {
     private val mutex = Mutex()
     private val locations = mutableMapOf<String, DeviceLocation>()
     private val nicknames = mutableMapOf<String, String>()
+    /** Relay-reported presence per device; unknown when absent. */
+    private val presence = mutableMapOf<String, DevicePresence>()
+    /** Server-received last-seen per device (ms). */
+    private val lastSeen = mutableMapOf<String, Long>()
 
     /** When true, [publishLocation] throws, mimicking a relay outage. */
     var failPublish = false
+
+    /** When true, [publishPresence] throws, mimicking a relay outage. */
+    var failPresence = false
+
+    /** Number of presence heartbeats received. */
+    var presenceAttempts = 0
+        private set
+
+    /** Status returned by [publishPresence] on success. */
+    var presenceStatus: Int = 204
 
     /**
      * Mimics the relay ordering guard: when set, a publish whose
@@ -55,13 +70,24 @@ class FakeRelayClient : RelayClient {
                 throw RelayOrderingRejectedException("recordedAtEpochMs_out_of_order")
             }
             locations[deviceId] = location.copy(publishedAtEpochMs = System.currentTimeMillis())
+            // An accepted location publish is qualifying activity: it refreshes
+            // presence exactly like the real relay.
+            presence[deviceId] = DevicePresence.ONLINE
+            lastSeen[deviceId] = System.currentTimeMillis()
             publishStatus
         }
 
     override suspend fun listDevices(): List<DeviceInfo> = mutex.withLock {
         failIfReadFailing()
-        val ids = (locations.keys + nicknames.keys).distinct().sorted()
-        ids.map { DeviceInfo(it, nicknames[it]) }
+        val ids = (locations.keys + nicknames.keys + presence.keys).distinct().sorted()
+        ids.map { id ->
+            DeviceInfo(
+                deviceId = id,
+                nickname = nicknames[id],
+                presence = presence[id] ?: DevicePresence.UNKNOWN,
+                lastSeenAtEpochMs = lastSeen[id],
+            )
+        }
     }
 
     override suspend fun getLocation(deviceId: String): DeviceLocation? {
@@ -71,6 +97,22 @@ class FakeRelayClient : RelayClient {
 
     override suspend fun setNickname(deviceId: String, nickname: String) =
         mutex.withLock { nicknames[deviceId] = nickname }
+
+    override suspend fun publishPresence(deviceId: String): Int = mutex.withLock {
+        presenceAttempts++
+        if (failPresence) {
+            throw java.io.IOException("relay unreachable")
+        }
+        val now = System.currentTimeMillis()
+        presence[deviceId] = DevicePresence.ONLINE
+        lastSeen[deviceId] = now
+        presenceStatus
+    }
+
+    /** Test accessor: forces a device offline while keeping its last-seen. */
+    suspend fun markOffline(deviceId: String) = mutex.withLock {
+        presence[deviceId] = DevicePresence.OFFLINE
+    }
 
     /** Nickname currently stored for [deviceId], or null. Test accessor. */
     suspend fun nickname(deviceId: String): String? = mutex.withLock { nicknames[deviceId] }

@@ -1,7 +1,7 @@
 package org.hearthlane.ui.locations
 
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
 import org.hearthlane.location.DeviceLocationState
 import org.hearthlane.location.DeviceMarker
 import org.hearthlane.location.PositionState
@@ -93,7 +93,7 @@ data class DeviceDetailUiState(
     val label: String,
     /** Null when the device has no usable position (NO_POSITION). */
     val positionFreshness: PositionFreshness?,
-    val presence: PresenceFreshness,
+    val presence: DevicePresence,
     val accuracyLabel: String?,
     val coordinates: String?,
     val canCopy: Boolean,

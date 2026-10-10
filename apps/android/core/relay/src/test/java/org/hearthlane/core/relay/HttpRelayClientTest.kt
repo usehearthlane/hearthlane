@@ -66,6 +66,39 @@ class HttpRelayClientTest {
     }
 
     @Test
+    fun publishPresence_buildsCoordinateFreeContractPathAndBody() = runTest {
+        val transport = RecordingTransport(HttpBytesResult(204, null, "http://relay", ByteArray(0)))
+        val client = HttpRelayClient(transport, "http://192.168.1.10:8000/")
+
+        val status = client.publishPresence("d1")
+
+        assertEquals(204, status)
+        val request = transport.requests.single()
+        assertEquals("PUT", request.method)
+        assertEquals("http://192.168.1.10:8000/devices/d1/presence", request.url)
+        assertEquals("application/json", request.contentType)
+        assertEquals("{}", request.body)
+        assertTrue(
+            "a presence heartbeat must never carry coordinates",
+            request.body?.contains("latitude") != true && request.body?.contains("longitude") != true,
+        )
+    }
+
+    @Test
+    fun publishPresence_throwsOnFailure() = runTest {
+        val transport = RecordingTransport(HttpBytesResult(503, null, "http://relay", ByteArray(0)))
+        val client = HttpRelayClient(transport, "http://relay")
+
+        var threw = false
+        try {
+            client.publishPresence("d1")
+        } catch (e: RelayException) {
+            threw = true
+        }
+        assertTrue("a non-2xx presence response must throw", threw)
+    }
+
+    @Test
     fun noRequestCarriesAnAuthorizationHeader() = runTest {
         val transport = RecordingTransport(ok("""{"devices":[]}"""))
         val client = HttpRelayClient(transport, "http://relay")

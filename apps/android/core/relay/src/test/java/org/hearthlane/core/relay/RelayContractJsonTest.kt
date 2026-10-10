@@ -98,4 +98,34 @@ class RelayContractJsonTest {
         assertNull("malformed JSON has no error field", RelayContractJson.parseError("{not json"))
         assertNull("an unrelated object has no error field", RelayContractJson.parseError("""{"deviceId":"d1"}"""))
     }
+
+    @Test
+    fun parseDeviceList_readsPresenceAndLastSeen() {
+        val devices = RelayContractJson.parseDeviceList(
+            """
+            {"devices":[
+              {"deviceId":"d1","presence":"online","lastSeenAtEpochMs":1700000000000},
+              {"deviceId":"d2","presence":"offline","lastSeenAtEpochMs":1699999000000},
+              {"deviceId":"d3","presence":"unknown"}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(3, devices.size)
+        assertEquals(DevicePresence.ONLINE, devices[0].presence)
+        assertEquals(1700000000000L, devices[0].lastSeenAtEpochMs)
+        assertEquals(DevicePresence.OFFLINE, devices[1].presence)
+        assertEquals(1699999000000L, devices[1].lastSeenAtEpochMs)
+        assertEquals(DevicePresence.UNKNOWN, devices[2].presence)
+        assertNull(devices[2].lastSeenAtEpochMs)
+    }
+
+    @Test
+    fun parseDeviceList_treatsMissingOrUnknownPresenceAsUnknown() {
+        val devices = RelayContractJson.parseDeviceList(
+            """{"devices":[{"deviceId":"d1"},{"deviceId":"d2","presence":"weird"}]}""",
+        )
+        assertEquals(DevicePresence.UNKNOWN, devices[0].presence)
+        assertNull(devices[0].lastSeenAtEpochMs)
+        assertEquals(DevicePresence.UNKNOWN, devices[1].presence)
+    }
 }

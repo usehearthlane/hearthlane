@@ -127,11 +127,12 @@
         <item quantity="one">%1$d year ago</item>
         <item quantity="other">%1$d years ago</item>
     </plurals>
-    <string name="locations_status_stale">stale</string>
     <string name="locations_last_position">Last position %1$s</string>
     <string name="locations_last_known_location">Last known location %1$s</string>
     <string name="locations_last_known_location_no_age">Last known location</string>
     <string name="locations_device_seen">Seen %1$s</string>
+    <string name="locations_online">Online</string>
+    <string name="locations_offline">Offline</string>
     <string name="locations_data_not_syncing">Data may be out of date</string>
     <string name="locations_precision_label">Precision</string>
     <string name="locations_coordinates_label">Location</string>

@@ -5,7 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
+import org.hearthlane.core.relay.DevicePresence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -32,8 +32,8 @@ class MapActiveQueryControllerTest {
             recordedAtEpochMs = recordedAt,
             freshness = PositionFreshness.AVAILABLE,
         ),
-        publishedAtEpochMs = recordedAt,
-        presence = PresenceFreshness.RECENT,
+        presence = DevicePresence.ONLINE,
+        lastSeenAtEpochMs = recordedAt,
     )
 
     @Test

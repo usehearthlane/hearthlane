@@ -61,7 +61,7 @@ internal object PublishSimulation {
             if (published != null) {
                 state = machine.step(
                     state,
-                    MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.POSITION),
+                    MachineCommand.PublishResult(PublishOutcome.SUCCESS),
                     step.nowMs,
                 ).state
             }
@@ -105,7 +105,7 @@ internal object PublishSimulation {
                 outcome = route(transition.decision!!.reason)
                 state = machine.step(
                     state,
-                    MachineCommand.PublishResult(outcome, PublishKind.POSITION),
+                    MachineCommand.PublishResult(outcome),
                     step.nowMs,
                 ).state
             }

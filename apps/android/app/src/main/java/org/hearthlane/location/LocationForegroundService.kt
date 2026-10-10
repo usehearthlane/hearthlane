@@ -27,6 +27,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /**
@@ -57,11 +59,19 @@ class LocationForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var publisher: BackgroundLocationPublisher? = null
     private var acquisition: AcquisitionController? = null
+    private var heartbeat: PresenceHeartbeat? = null
     private var loopJob: Job? = null
     private var stateJob: Job? = null
+    private var heartbeatJob: Job? = null
     private var wiringJob: Job? = null
     private var appSettings: AppSettings? = null
     private var currentMode: PublisherMode = PublisherMode.BACKGROUND
+    /**
+     * Serializes every relay network operation (location publish and presence
+     * heartbeat) through the single [RelayPublishSession], whose connection
+     * cache and tsnet lifecycle are not re-entrant.
+     */
+    private val relayMutex = Mutex()
     @Volatile
     private var locationGateway: TsnetGateway? = null
     @Volatile
@@ -172,7 +182,7 @@ class LocationForegroundService : Service() {
             networkType = { connectivityManager?.let(::networkTypeLabel) },
         )
         val p = BackgroundLocationPublisher(
-            publish = session::publish,
+            publish = { id, loc -> relayMutex.withLock { session.publish(id, loc) } },
             deviceId = { AppSettings.nodeHostname(settings.nodeSuffix.value) },
             scope = serviceScope,
             onPublishFailure = session::invalidate,
@@ -200,8 +210,19 @@ class LocationForegroundService : Service() {
             onFix = { sample -> p.submitFix(sample) },
         )
         acquisition = a
+        // Independent, coordinate-free presence heartbeat sharing the same
+        // transport session (serialized by relayMutex). It never touches the
+        // location pipeline or GPS.
+        val h = PresenceHeartbeat(
+            publishPresence = { id -> relayMutex.withLock { session.publishPresence(id) } },
+            deviceId = { AppSettings.nodeHostname(settings.nodeSuffix.value) },
+            scope = serviceScope,
+            onFailure = session::invalidate,
+        )
+        heartbeat = h
         loopJob = serviceScope.launch { p.start() }
         serviceScope.launch { a.start() }
+        heartbeatJob = serviceScope.launch { h.start() }
         // Mirror the publisher's sanitized metadata into the shared monitor for
         // Diagnostics (timestamps/states only, never coordinates or payload).
         stateJob = serviceScope.launch {
@@ -216,10 +237,14 @@ class LocationForegroundService : Service() {
         publisher = null
         acquisition?.stop()
         acquisition = null
+        heartbeat?.stop()
+        heartbeat = null
         loopJob?.cancel()
         loopJob = null
         stateJob?.cancel()
         stateJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         wiringJob?.cancel()
         wiringJob = null
         LocationDiagnosticsMonitor.onServiceStopped()

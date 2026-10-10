@@ -251,17 +251,21 @@ func TestEventOnAcceptedLocationChange(t *testing.T) {
 	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, &older))
 	mustDo(t, e, "PUT", locationURL(e, "d2"), locBody(3, 4, &newer))
 
+	// Each accepted publish emits a location.updated event, and the device's
+	// first qualifying activity also emits a presence.updated (online) event.
 	got := map[string]bool{}
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 4; i++ {
 		select {
 		case ev := <-sub.Events():
-			got[ev.DeviceID] = true
+			if ev.Type == "" {
+				got[ev.DeviceID] = true
+			}
 		default:
-			t.Fatalf("expected 2 events, got %d", i)
+			t.Fatalf("expected 4 events, got %d", i)
 		}
 	}
 	if !got["d1"] || !got["d2"] {
-		t.Fatalf("unexpected events: %+v", got)
+		t.Fatalf("unexpected location events: %+v", got)
 	}
 }
 

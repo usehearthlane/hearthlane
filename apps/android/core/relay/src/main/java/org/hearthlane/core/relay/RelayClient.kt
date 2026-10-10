@@ -35,6 +35,14 @@ interface RelayClient {
      */
     suspend fun publishLocation(deviceId: String, location: DeviceLocation): Int
 
+    /**
+     * Sends a lightweight device presence heartbeat (no coordinates) and
+     * returns the HTTP status (200/201/204 on success). A heartbeat refreshes
+     * only the relay's last-seen time; it never changes the stored location.
+     * Throws [RelayException] on any non-2xx response.
+     */
+    suspend fun publishPresence(deviceId: String): Int
+
     /** Known devices (last-known semantics; ordering is not part of the contract). */
     suspend fun listDevices(): List<DeviceInfo>
 
@@ -93,6 +101,19 @@ class HttpRelayClient(
         return response.statusCode
     }
 
+    override suspend fun publishPresence(deviceId: String): Int {
+        val response = request(
+            method = "PUT",
+            url = "${apiBase()}/devices/$deviceId/presence",
+            contentType = JSON_CONTENT_TYPE,
+            body = EMPTY_JSON_OBJECT,
+        )
+        if (response.statusCode !in 200..299) {
+            throw RelayException("publish presence failed: HTTP ${response.statusCode}")
+        }
+        return response.statusCode
+    }
+
     override suspend fun listDevices(): List<DeviceInfo> {
         val response = request(method = "GET", url = "${apiBase()}/devices", contentType = null, body = null)
         if (response.statusCode != 200) {
@@ -145,6 +166,7 @@ class HttpRelayClient(
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 10_000L
         const val JSON_CONTENT_TYPE = "application/json"
+        const val EMPTY_JSON_OBJECT = "{}"
 
         /** Contract error returned by the relay on a `409` ordering rejection. */
         const val ORDERING_REJECTED_ERROR = "recordedAtEpochMs_out_of_order"

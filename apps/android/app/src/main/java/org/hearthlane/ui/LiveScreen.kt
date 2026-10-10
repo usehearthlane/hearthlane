@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,18 +48,20 @@ import org.hearthlane.core.connectivity.TsnetGateway
 import org.hearthlane.thumbnail.CameraThumbnailModelFactory
 
 /**
- * The camera screen: the live player on top and, in portrait, the camera's
- * recent-events list directly below it (the list is content of this screen, not
- * an intermediate destination). The toolbar only carries the screen's
- * navigation (back); no playback or event actions are added.
+ * The camera screen: the live player pinned on top and, in portrait, the
+ * camera's recent-events list directly below it (the list is content of this
+ * screen, not an intermediate destination). The toolbar only carries the
+ * screen's navigation (back); no playback or event actions are added.
  *
- * Fullscreen is a PRESENTATION-only transition, never a playback lifecycle
- * transition: the [LiveView] (and therefore the player and its go2rtc session)
- * is composed from one stable slot in every mode, so entering or exiting
- * fullscreen only changes the chrome (toolbar, system bars, orientation,
- * insets). In landscape and fullscreen the video dominates the screen (the
- * list is a portrait concern). The [RecentEventsController] is owned by the
- * caller so it survives recomposition and follows the camera context.
+ * The player is pinned OUTSIDE any scrollable list, so scrolling the recent
+ * events can never dispose it, release it, or reconnect the stream. Fullscreen
+ * is a PRESENTATION-only transition, never a playback lifecycle transition:
+ * the [LiveView] (and therefore the player and its go2rtc session) is composed
+ * from one stable slot in every mode, so entering or exiting fullscreen only
+ * changes the chrome (toolbar, system bars, orientation, insets). In landscape
+ * and fullscreen the video dominates the screen (the list is a portrait
+ * concern). The [RecentEventsController] is owned by the caller so it survives
+ * recomposition and follows the camera context.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,45 +161,55 @@ internal fun LiveScreen(
         },
         contentWindowInsets = contentInsets,
     ) { innerPadding ->
-        // One scrollable list: the Live player on top, the recent events (with
-        // day grouping and pagination) below. In any orientation the user can
-        // scroll to reach the events; fullscreen is the same screen with the
-        // player filling the viewport and the events omitted.
-        LazyColumn(
-            state = rememberLazyListState(),
+        // The player is PINNED in a stable slot above the recent-events list
+        // (never an item of the scrollable list). Scrolling the events must not
+        // dispose the LiveView: a LazyColumn item that scrolls out of the
+        // viewport is removed from composition, which would release the player,
+        // recreate it and reconnect the go2rtc session on scroll-back. Only the
+        // events list (a separate LazyColumn) scrolls; the player and its
+        // stream session survive every scroll gesture.
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            item(key = "live") {
-                LiveView(
-                    cameraId = cameraId,
-                    baseUrl = baseUrl,
-                    gateway = gateway,
-                    transport = transport,
-                    connectAttempt = connectAttempt,
-                    networkTick = networkTick,
-                    qualityMode = qualityMode,
-                    modifier = if (fullscreen) {
-                        Modifier.fillParentMaxSize()
-                    } else {
-                        Modifier.fillMaxWidth()
-                    },
-                    playbackSnapshotStore = playbackSnapshotStore,
-                    fullscreen = fullscreen,
-                    onToggleFullscreen = { fullscreen = !fullscreen },
-                )
-            }
+            LiveView(
+                cameraId = cameraId,
+                baseUrl = baseUrl,
+                gateway = gateway,
+                transport = transport,
+                connectAttempt = connectAttempt,
+                networkTick = networkTick,
+                qualityMode = qualityMode,
+                modifier = if (fullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+                playbackSnapshotStore = playbackSnapshotStore,
+                fullscreen = fullscreen,
+                onToggleFullscreen = { fullscreen = !fullscreen },
+            )
             if (!fullscreen) {
-                recentEventsItems(
-                    state = eventsState,
-                    thumbnailFactory = thumbnailFactory,
-                    snapshotImageLoader = snapshotImageLoader,
-                    baseUrl = baseUrl,
-                    controller = eventsController,
-                    onEventSelected = onEventSelected,
-                    dayGroupLabel = dayGroupLabel,
-                )
+                // The recent-events section scrolls only below the pinned
+                // player; its list state survives recomposition and fullscreen
+                // toggling.
+                LazyColumn(
+                    state = rememberLazyListState(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    recentEventsItems(
+                        state = eventsState,
+                        thumbnailFactory = thumbnailFactory,
+                        snapshotImageLoader = snapshotImageLoader,
+                        baseUrl = baseUrl,
+                        controller = eventsController,
+                        onEventSelected = onEventSelected,
+                        dayGroupLabel = dayGroupLabel,
+                    )
+                }
             }
         }
     }

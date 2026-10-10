@@ -47,9 +47,6 @@ class LocationDiagnosticsTest {
         backoffActive: Boolean = false,
         backoffAttempt: Int = 0,
         backoffRemainingMs: Long? = null,
-        presenceCount: Int = 0,
-        lastPresenceAtMs: Long? = null,
-        lastPresenceDecision: String? = null,
         orderingRejectedCount: Int = 0,
         lastOrderingRejectedAtMs: Long? = null,
         lastOrderingRejectedKind: String? = null,
@@ -81,9 +78,6 @@ class LocationDiagnosticsTest {
             backoffActive = backoffActive,
             backoffAttempt = backoffAttempt,
             backoffRemainingMs = backoffRemainingMs,
-            presenceCount = presenceCount,
-            lastPresenceAtMs = lastPresenceAtMs,
-            lastPresenceDecision = lastPresenceDecision,
             orderingRejectedCount = orderingRejectedCount,
             lastOrderingRejectedAtMs = lastOrderingRejectedAtMs,
             lastOrderingRejectedKind = lastOrderingRejectedKind,
@@ -93,7 +87,6 @@ class LocationDiagnosticsTest {
         deviceNickname = nickname,
         tsnet = tsnet,
         acquisition = acquisition,
-        presenceIntervalMs = 15 * 60_000L,
         nowElapsedRealtimeMs = nowElapsedRealtimeMs,
     )
 
@@ -176,7 +169,6 @@ class LocationDiagnosticsTest {
 
         assertEquals("2 sec", result.minPublishIntervalLabel)
         assertEquals("50 m", result.movementThresholdLabel)
-        assertEquals("15 min", result.presenceIntervalLabel)
     }
 
     @Test
@@ -333,24 +325,18 @@ class LocationDiagnosticsTest {
             backoffActive = true,
             backoffAttempt = 2,
             backoffRemainingMs = 90_000L,
-            presenceCount = 1,
-            lastPresenceAtMs = 3_723_000L,
-            lastPresenceDecision = PublishDecisionReason.PRESENCE.name,
         )
 
         assertEquals(FixDecisionReason.ACCEPTED_MOVEMENT.name, result.lastFixDecision)
         assertEquals("PUBLISH MOVEMENT", result.lastPublishDecision)
         assertEquals("active attempt 2, 90 sec remaining", result.backoff)
-        assertEquals(1, result.presenceCount)
-        assertEquals("1h02m03s", result.lastPresenceAt)
-        assertEquals(PublishDecisionReason.PRESENCE.name, result.lastPresenceDecision)
     }
 
     @Test
     fun `backoff reports none when inactive`() {
         assertEquals("none", snapshot().backoff)
         assertNull(snapshot().lastFixDecision)
-        assertNull(snapshot().lastPresenceAt)
+
     }
 
     @Test

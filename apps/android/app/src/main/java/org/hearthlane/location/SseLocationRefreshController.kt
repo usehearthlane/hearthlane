@@ -202,6 +202,14 @@ class SseLocationRefreshController(
                 emit(LocationEvent(LocationEventLog.EVENT_SSE_LOCATION_UPDATED))
                 requestSync(MapQueryReason.SSE_EVENT)
             }
+            is RelaySseEvent.PresenceUpdated -> {
+                // A device online/offline transition: refresh the authoritative
+                // state through the same conflated GET. The notification itself
+                // is never treated as the source of truth.
+                diagnostics.update { it.copy(lastEventAtMs = clockMs()) }
+                emit(LocationEvent(LocationEventLog.EVENT_SSE_PRESENCE_UPDATED))
+                requestSync(MapQueryReason.SSE_EVENT)
+            }
             RelaySseEvent.Keepalive -> {
                 diagnostics.update { it.copy(lastKeepaliveAtMs = clockMs()) }
             }

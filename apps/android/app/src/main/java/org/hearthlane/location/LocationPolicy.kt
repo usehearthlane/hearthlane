@@ -31,13 +31,6 @@ internal object LocationPolicy {
     /** Absolute accuracy bound for a material improvement. */
     const val MATERIAL_ACCURACY_METERS = 50f
 
-    /** Presence cadence (best-effort device seen). */
-    const val PRESENCE_INTERVAL_MINUTES = 15
-    const val PRESENCE_INTERVAL_MS = PRESENCE_INTERVAL_MINUTES * 60_000L
-
-    /** Presence is redundant within this window after any network success. */
-    const val PRESENCE_ELIGIBLE_AGE_MS = 5 * 60_000L
-
     /** Absolute minimum gap between network attempts (flapping guard). */
     const val BACKOFF_FLOOR_MS = 60_000L
 

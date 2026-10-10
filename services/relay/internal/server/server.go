@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,17 @@ const (
 	// proxies and idle-connection reapers from dropping a quiet stream.
 	defaultKeepalive = 20 * time.Second
 
+	// defaultPresenceTTL is how long a qualifying communication keeps a device
+	// online before it is considered offline.
+	defaultPresenceTTL = 90 * time.Second
+
+	// presenceSweepInterval is how often the server scans for devices whose
+	// last qualifying communication aged past the presence TTL, so an offline
+	// transition is announced even when no new requests arrive.
+	presenceSweepInterval = 10 * time.Second
+
 	sseEventLocationUpdated = "location.updated"
+	sseEventPresenceUpdated = "presence.updated"
 	sseCommentConnected     = ": connected"
 	sseCommentKeepalive     = ": keepalive"
 )
@@ -36,6 +47,16 @@ type Server struct {
 	keepalive time.Duration
 	queueSize int
 	writeMu   sync.Mutex
+
+	// Ephemeral device-presence tracker (never persisted, see presence.go).
+	presence    *Presence
+	presenceTTL time.Duration
+	presenceSweep bool
+
+	now func() time.Time
+
+	sweepDone chan struct{}
+	closeOnce sync.Once
 }
 
 // Option configures a Server created by New.
@@ -56,6 +77,29 @@ func WithQueueSize(n int) Option {
 	return func(s *Server) { s.queueSize = n }
 }
 
+// WithPresenceTTL overrides the online/offline presence threshold. Non-positive
+// values are ignored.
+func WithPresenceTTL(ttl time.Duration) Option {
+	return func(s *Server) {
+		if ttl > 0 {
+			s.presenceTTL = ttl
+		}
+	}
+}
+
+// WithNow overrides the server clock. Presence expiry and last-seen timestamps
+// use server-received time, so tests inject a controllable clock.
+func WithNow(now func() time.Time) Option {
+	return func(s *Server) { s.now = now }
+}
+
+// WithPresenceSweepDisabled disables the background presence sweep goroutine.
+// It is a test hook: production always runs the sweeper so devices expire even
+// when no new requests arrive.
+func WithPresenceSweepDisabled() Option {
+	return func(s *Server) { s.presenceSweep = false }
+}
+
 type errorResponse struct {
 	Error string `json:"error"`
 }
@@ -66,16 +110,24 @@ type deviceListResponse struct {
 
 func New(st *state.State, sts *store.Store, logger *log.Logger, opts ...Option) *Server {
 	s := &Server{
-		st:        st,
-		store:     sts,
-		logger:    logger,
-		keepalive: defaultKeepalive,
-		queueSize: broker.DefaultQueueSize,
+		st:           st,
+		store:        sts,
+		logger:       logger,
+		keepalive:    defaultKeepalive,
+		queueSize:    broker.DefaultQueueSize,
+		presenceTTL:  defaultPresenceTTL,
+		presenceSweep: true,
+		now:          time.Now,
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
 	s.broker = broker.NewWithQueueSize(s.queueSize)
+	s.presence = NewPresence(s.now, s.presenceTTL)
+	if s.presenceSweep {
+		s.sweepDone = make(chan struct{})
+		go s.sweepLoop()
+	}
 	return s
 }
 
@@ -85,20 +137,79 @@ func (s *Server) Broker() *broker.Broker {
 	return s.broker
 }
 
-// Close disconnects every SSE subscriber and prevents new subscriptions. It
-// should be called during graceful shutdown so streaming requests can finish.
+// Close disconnects every SSE subscriber, stops the presence sweeper and
+// prevents new subscriptions. It should be called during graceful shutdown so
+// streaming requests can finish.
 func (s *Server) Close() {
-	s.broker.Close()
+	s.closeOnce.Do(func() {
+		if s.sweepDone != nil {
+			close(s.sweepDone)
+		}
+		s.broker.Close()
+	})
+}
+
+// Presence exposes the presence tracker for tests.
+func (s *Server) Presence() *Presence {
+	return s.presence
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /devices/{deviceID}/location", s.handlePutLocation)
+	mux.HandleFunc("PUT /devices/{deviceID}/presence", s.handlePutPresence)
 	mux.HandleFunc("GET /devices", s.handleListDevices)
 	mux.HandleFunc("GET /devices/{deviceID}/location", s.handleGetLocation)
 	mux.HandleFunc("PUT /devices/{deviceID}/nickname", s.handlePutNickname)
 	mux.HandleFunc("GET /events", s.handleEvents)
 	return s.logRequests(mux)
+}
+
+// sweepLoop periodically ages devices whose last qualifying communication
+// crossed the presence TTL and announces the offline transition. This makes
+// offline detection independent of new requests.
+func (s *Server) sweepLoop() {
+	ticker := time.NewTicker(presenceSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.sweepDone:
+			return
+		case <-ticker.C:
+			s.sweepPresence()
+		}
+	}
+}
+
+func (s *Server) sweepPresence() {
+	for _, deviceID := range s.presence.Sweep() {
+		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
+	}
+}
+
+// SweepPresence ages presence immediately. It is a deterministic test hook for
+// the same logic the background sweeper runs; production never calls it
+// directly.
+func (s *Server) SweepPresence() {
+	s.sweepPresence()
+}
+
+// handlePutPresence records a lightweight device heartbeat. It is a qualifying
+// communication for presence only: it never carries coordinates, never changes
+// the stored location and never writes the state file. A heartbeat never
+// refreshes location freshness.
+func (s *Server) handlePutPresence(w http.ResponseWriter, r *http.Request) {
+	deviceID, ok := s.requireDeviceID(w, r)
+	if !ok {
+		return
+	}
+	// Drain at most the body cap; an empty or absent body is valid.
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	_, _ = io.Copy(io.Discard, r.Body)
+	if s.presence.Touch(deviceID) {
+		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handlePutLocation(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +256,30 @@ func (s *Server) handleGetLocation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, deviceListResponse{Devices: s.st.DeviceList()})
+	devices := s.st.DeviceList()
+	// A device may be known to presence (heartbeating) before it has shared any
+	// location; include it with hasLocation=false so viewers see its status.
+	known := make(map[string]struct{}, len(devices))
+	for _, d := range devices {
+		known[d.DeviceID] = struct{}{}
+	}
+	for _, id := range s.presence.DeviceIDs() {
+		if _, ok := known[id]; !ok {
+			devices = append(devices, state.DeviceSummary{DeviceID: id})
+		}
+	}
+	// Merge the ephemeral presence dimension separately from the persisted
+	// location state. presence is always present; lastSeenAtEpochMs is omitted
+	// when the relay has no last-seen evidence for the device.
+	for i := range devices {
+		id := devices[i].DeviceID
+		devices[i].Presence = s.presence.Status(id)
+		if ms := s.presence.LastSeenEpochMs(id); ms > 0 {
+			devices[i].LastSeenAtEpochMs = &ms
+		}
+	}
+	sort.Slice(devices, func(i, j int) bool { return devices[i].DeviceID < devices[j].DeviceID })
+	writeJSON(w, http.StatusOK, deviceListResponse{Devices: devices})
 }
 
 // handleEvents streams Server-Sent Events notifications. Events carry only the
@@ -210,13 +344,19 @@ type sseLocationEvent struct {
 	DeviceID string `json:"deviceId"`
 }
 
-// writeSSEEvent writes a single SSE frame in the standard wire format.
+// writeSSEEvent writes a single SSE frame in the standard wire format. The
+// event name comes from the broker event type; an empty type is the location
+// contract (backward compatible).
 func writeSSEEvent(w io.Writer, ev broker.Event) error {
+	eventName := ev.Type
+	if eventName == "" {
+		eventName = sseEventLocationUpdated
+	}
 	data, err := json.Marshal(sseLocationEvent{DeviceID: ev.DeviceID})
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", sseEventLocationUpdated, data)
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, data)
 	return err
 }
 
@@ -272,6 +412,13 @@ func (s *Server) publishLocation(deviceID string, loc *state.Location) (bool, er
 	// only refresh publishedAtEpochMs and do not represent a location change.
 	if !update.Heartbeat() {
 		s.broker.Publish(broker.Event{DeviceID: deviceID})
+	}
+	// A location publish is also qualifying device activity: it refreshes
+	// last-seen (server-received time) independently of location freshness, so
+	// an online device stays online while it moves. The presence transition is
+	// announced separately and only when the status actually changes.
+	if s.presence.Touch(deviceID) {
+		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
 	}
 	return true, nil
 }

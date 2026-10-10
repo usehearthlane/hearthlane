@@ -127,11 +127,12 @@
         <item quantity="one">há %1$d ano</item>
         <item quantity="other">há %1$d anos</item>
     </plurals>
-    <string name="locations_status_stale">antigo</string>
     <string name="locations_last_position">Última posição %1$s</string>
     <string name="locations_last_known_location">Última localização conhecida %1$s</string>
     <string name="locations_last_known_location_no_age">Última localização conhecida</string>
     <string name="locations_device_seen">Visto %1$s</string>
+    <string name="locations_online">Online</string>
+    <string name="locations_offline">Offline</string>
     <string name="locations_data_not_syncing">Os dados podem estar desatualizados</string>
     <string name="locations_precision_label">Precisão</string>
     <string name="locations_coordinates_label">Localização</string>

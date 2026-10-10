@@ -131,6 +131,11 @@ instructions. Do not duplicate prose between them.
   never overwritten by an older one.
 - Equal timestamps are accepted as a heartbeat: preserve the stored position and
   refresh only `publishedAtEpochMs`.
+- Location updates from Android are movement-driven, never time-driven: the
+  initial valid fix is published on sharing start and a new position is
+  published only when the adaptive movement/accuracy policy requires it. There
+  is no periodic location republish; a failed movement publish is retried at
+  backoff expiry without requiring new movement.
 - Absent timestamps are accepted for legacy compatibility. `publishedAtEpochMs`
   is owned by the relay and never sent by the client.
 - The Android client treats exactly `409` +
@@ -138,23 +143,35 @@ instructions. Do not duplicate prose between them.
   discards the stale fix, applies no transport backoff, does not count it as a
   failure, and waits for a newer eligible fix. Never reclassify other `409`
   responses, and never change the contract unilaterally.
+- Device presence is a separate dimension from location freshness. The relay's
+  last-seen time is server-received qualifying activity only (an accepted
+  location publish or a `PUT /devices/{id}/presence` heartbeat). Viewer activity
+  (`GET`s, the SSE subscription, nickname writes) never refreshes it.
+- A heartbeat (`PUT /devices/{id}/presence`) must never change the stored
+  location, coordinates, accuracy, provider or location timestamps.
+- Presence is ephemeral and never persisted: after a relay restart a device is
+  online only once fresh qualifying activity arrives; online/offline is derived
+  from server time and the 90 s TTL, never from a client timestamp.
 
 ## 9. SSE invariants
 
-- `GET /events` is notification-only: the only event is `location.updated` with
-  payload `{"deviceId":"<id>"}`. Never send coordinates, accuracy, provider, or
-  timestamps over the stream.
-- Publish an event only after validation, ordering acceptance, durable
-  persistence, and in-memory commit, in that order. Never emit an event for a
-  `409`, an invalid request, a persistence failure, or a heartbeat-only update.
+- `GET /events` is notification-only. Events are `location.updated` and
+  `presence.updated`, each with payload `{"deviceId":"<id>"}`. Never send
+  coordinates, accuracy, provider, timestamps, or status over the stream; the
+  relay stays authoritative and subscribers read state through `GET /devices`.
+- Publish a `location.updated` event only after validation, ordering acceptance,
+  durable persistence, and in-memory commit, in that order. Never emit an event
+  for a `409`, an invalid request, a persistence failure, or a location
+  heartbeat-only update. Emit `presence.updated` only on a status transition
+  (never redundantly), including the sweeper-driven online→offline expiry.
 - The broker is in-memory and ephemeral: no durable queue, no replay, no
   `Last-Event-ID`. Per-subscriber queues are bounded and publication is
   non-blocking; a slow subscriber is disconnected and must reconnect and resync.
 - Send an initial `: connected` comment and `: keepalive` comments about every
   20 seconds. Use the standard library (`http.Flusher`).
 - The Android session must subscribe, confirm `: connected`, perform a full GET,
-  then process `location.updated`; resync after every reconnection. Never keep a
-  periodic network poll as a silent fallback.
+  then process `location.updated` and `presence.updated`; resync after every
+  reconnection. Never keep a periodic network poll as a silent fallback.
 - Disconnect subscribers on graceful shutdown; keep all broker operations
   race-free.
 

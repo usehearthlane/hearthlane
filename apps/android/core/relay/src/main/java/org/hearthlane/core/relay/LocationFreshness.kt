@@ -59,6 +59,36 @@ object LocationFreshnessRules {
     const val PRESENCE_RECENT_MAX_AGE_MS = 30 * 60_000L
 
     /**
+     * A device is considered offline once its last qualifying activity is
+     * older than this. It MUST match the relay's presence TTL (90 s) so the
+     * locally-aged status never contradicts the authoritative one.
+     */
+    const val PRESENCE_OFFLINE_AFTER_MS = 90_000L
+
+    /**
+     * Ages the relay-reported [presence] locally against [nowEpochMs] using the
+     * server-received [lastSeenAtEpochMs]. Only an [DevicePresence.ONLINE]
+     * device can age into [DevicePresence.OFFLINE]; UNKNOWN and OFFLINE are
+     * never upgraded locally (only the relay can mark a device online). A
+     * missing, non-positive or future last-seen is treated conservatively: the
+     * status is left unchanged rather than invented.
+     */
+    fun devicePresence(
+        presence: DevicePresence,
+        lastSeenAtEpochMs: Long?,
+        nowEpochMs: Long,
+    ): DevicePresence {
+        if (presence != DevicePresence.ONLINE) return presence
+        val lastSeen = lastSeenAtEpochMs ?: return presence
+        if (lastSeen <= 0L || lastSeen > nowEpochMs) return presence
+        return if (nowEpochMs - lastSeen > PRESENCE_OFFLINE_AFTER_MS) {
+            DevicePresence.OFFLINE
+        } else {
+            DevicePresence.ONLINE
+        }
+    }
+
+    /**
      * Whether a location record carries a usable measurement timestamp. A
      * missing (null), zero or negative value is not usable and means the device
      * has no known position (NO_POSITION), which must never be confused with a

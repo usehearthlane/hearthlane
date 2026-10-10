@@ -28,7 +28,7 @@ import kotlin.math.abs
  *
  * Phase 3 acquisition: fixes arrive from the [AcquisitionController] via
  * [submitFix] (listener callbacks and GPS one-shots); the machine Tick is a
- * lightweight time-only scheduler (backoff expiry, presence, stale-pending
+ * lightweight time-only scheduler (backoff expiry, stale-pending
  * cleanup) that NEVER reads a location. [tickInFlight] coalesces timer ticks
  * so a long publish can never build a backlog; non-tick commands are never
  * dropped.
@@ -84,12 +84,6 @@ internal class BackgroundLocationPublisher(
         val backoffAttempt: Int = 0,
         /** Approximate backoff time remaining, in ms. */
         val backoffRemainingMs: Long? = null,
-        /** Successful presence publishes. */
-        val presenceCount: Int = 0,
-        /** Monotonic time of the last successful presence publish. */
-        val lastPresenceAtMs: Long? = null,
-        /** Last presence decision reason (observability only). */
-        val lastPresenceDecision: String? = null,
         /**
          * Permanent relay ordering rejections observed (out-of-order
          * `recordedAtEpochMs`). Never counted as transport failures.
@@ -97,7 +91,7 @@ internal class BackgroundLocationPublisher(
         val orderingRejectedCount: Int = 0,
         /** Wall-clock time of the last ordering rejection. */
         val lastOrderingRejectedAtMs: Long? = null,
-        /** Kind of the last ordering rejection: "POSITION" or "PRESENCE". */
+        /** Kind of the last ordering rejection: "POSITION". */
         val lastOrderingRejectedKind: String? = null,
     )
 
@@ -243,7 +237,6 @@ internal class BackgroundLocationPublisher(
         for (action in transition.actions) {
             when (action) {
                 is MachineAction.PublishPosition -> executePositionPublish(action.pending)
-                is MachineAction.PublishPresence -> executePresencePublish(action.position)
             }
         }
     }
@@ -329,7 +322,7 @@ internal class BackgroundLocationPublisher(
         } catch (e: CancellationException) {
             throw e
         } catch (e: RelayOrderingRejectedException) {
-            recordOrderingRejected(PublishKind.POSITION)
+            recordOrderingRejected()
             PublishOutcome.ORDERING_REJECTED
         } catch (e: Exception) {
             val message = e.message ?: "publish failed"
@@ -352,37 +345,7 @@ internal class BackgroundLocationPublisher(
                 )
             }
         }
-        apply(machine.step(machineState.get(), MachineCommand.PublishResult(outcome, PublishKind.POSITION), clockMs()))
-    }
-
-    private suspend fun executePresencePublish(position: PublishedPosition) {
-        emitEvent(
-            LocationEvent(
-                LocationEventLog.EVENT_PUBLISH_DECISION,
-                listOf(
-                    "decision" to "PUBLISH",
-                    "reason" to PublishDecisionReason.PRESENCE.name,
-                ),
-            ),
-        )
-        val location = DeviceLocation(
-            latitude = position.latitude,
-            longitude = position.longitude,
-            accuracy = position.accuracyMeters,
-            recordedAtEpochMs = position.recordedAtEpochMs,
-        )
-        val outcome = try {
-            publish(deviceId(), location)
-            PublishOutcome.SUCCESS
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: RelayOrderingRejectedException) {
-            recordOrderingRejected(PublishKind.PRESENCE)
-            PublishOutcome.ORDERING_REJECTED
-        } catch (e: Exception) {
-            PublishOutcome.FAILURE
-        }
-        apply(machine.step(machineState.get(), MachineCommand.PublishResult(outcome, PublishKind.PRESENCE), clockMs()))
+        apply(machine.step(machineState.get(), MachineCommand.PublishResult(outcome), clockMs()))
     }
 
     /**
@@ -391,18 +354,19 @@ internal class BackgroundLocationPublisher(
      * counters that drive backoff are untouched, and the machine keeps the
      * ordering floor.
      */
-    private fun recordOrderingRejected(kind: PublishKind) {
+    private fun recordOrderingRejected() {
+        val kind = "POSITION"
         _state.update {
             it.copy(
                 lastOrderingRejectedAtMs = wallClockMs(),
-                lastOrderingRejectedKind = kind.name,
+                lastOrderingRejectedKind = kind,
             )
         }
         emitEvent(
             LocationEvent(
                 LocationEventLog.EVENT_PUBLISH_ORDERING_REJECTED,
                 listOf(
-                    "kind" to kind.name,
+                    "kind" to kind,
                     "reason" to "RECORDED_AT_OUT_OF_ORDER",
                 ),
             ),
@@ -423,9 +387,6 @@ internal class BackgroundLocationPublisher(
                 backoffActive = m.backoffUntilMs != null && now < m.backoffUntilMs,
                 backoffAttempt = m.consecutiveFailures,
                 backoffRemainingMs = m.backoffUntilMs?.let { (it - now).coerceAtLeast(0L) },
-                presenceCount = m.presenceCount,
-                lastPresenceAtMs = m.lastPresenceAtMs,
-                lastPresenceDecision = m.lastPresenceDecision?.name,
                 orderingRejectedCount = m.orderingRejectedCount,
             )
         }

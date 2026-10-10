@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.core.relay.RelayEventSource
 import org.hearthlane.core.relay.RelaySseEvent
 import org.junit.Assert.assertEquals
@@ -38,8 +38,8 @@ class SseMapSyncIntegrationTest {
             recordedAtEpochMs = 1_000L,
             freshness = PositionFreshness.AVAILABLE,
         ),
-        publishedAtEpochMs = 1_000L,
-        presence = PresenceFreshness.RECENT,
+        presence = DevicePresence.ONLINE,
+        lastSeenAtEpochMs = 1_000L,
     )
 
     @Test

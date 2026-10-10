@@ -55,9 +55,6 @@ class LocationDiagnosticsMonitorTest {
             backoffActive = true,
             backoffAttempt = 2,
             backoffRemainingMs = 90_000L,
-            presenceCount = 1,
-            lastPresenceAtMs = 500_000L,
-            lastPresenceDecision = PublishDecisionReason.PRESENCE.name,
             orderingRejectedCount = 2,
             lastOrderingRejectedAtMs = 1_700_000_000_500L,
             lastOrderingRejectedKind = "POSITION",
@@ -79,9 +76,6 @@ class LocationDiagnosticsMonitorTest {
         assertTrue(state.backoffActive)
         assertEquals(2, state.backoffAttempt)
         assertEquals(90_000L, state.backoffRemainingMs)
-        assertEquals(1, state.presenceCount)
-        assertEquals(500_000L, state.lastPresenceAtMs)
-        assertEquals(PublishDecisionReason.PRESENCE.name, state.lastPresenceDecision)
         assertEquals(2, state.orderingRejectedCount)
         assertEquals(1_700_000_000_500L, state.lastOrderingRejectedAtMs)
         assertEquals("POSITION", state.lastOrderingRejectedKind)

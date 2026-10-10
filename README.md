@@ -174,6 +174,7 @@ All responses are JSON unless noted. Errors use `{"error":"<message>"}`.
 | Method | Route | Success | Description |
 |---|---|---|---|
 | `PUT` | `/devices/{deviceId}/location` | `204` | Publish/replace the last known location |
+| `PUT` | `/devices/{deviceId}/presence` | `204` | Publish/heartbeat device presence (no coordinates) |
 | `GET` | `/devices` | `200` | List known devices (no coordinates) |
 | `GET` | `/devices/{deviceId}/location` | `200` / `404` | Last known location, or `404` |
 | `PUT` | `/devices/{deviceId}/nickname` | `204` | Set or clear the device nickname |
@@ -197,10 +198,16 @@ All responses are JSON unless noted. Errors use `{"error":"<message>"}`.
 - A valid `deviceId` is non-empty, at most 128 bytes, has no `/`, and no control
   characters. Nicknames are at most 200 characters. Bodies are capped at 16 KiB.
 
+`PUT /devices/{deviceId}/presence` is a coordinate-free heartbeat (empty body):
+it refreshes the relay's **last-seen** time only. It never changes the stored
+location, the location timestamps, or the state file.
+
 `GET /devices` returns `{"devices":[{"deviceId","nickname?","hasLocation",
-"publishedAtEpochMs?","accuracy?"}]}` sorted by `deviceId`, never with
-coordinates. `GET /devices/{deviceId}/location` returns the location view
-(`deviceId`, `latitude`, `longitude`, `accuracy?`, `provider?`,
+"publishedAtEpochMs?","accuracy?","presence","lastSeenAtEpochMs?"}]}` sorted by
+`deviceId`, never with coordinates. `presence` is `"online"`, `"offline"` or
+`"unknown"`; `lastSeenAtEpochMs` (server-received time) is omitted when there is
+no last-seen evidence. `GET /devices/{deviceId}/location` returns the location
+view (`deviceId`, `latitude`, `longitude`, `accuracy?`, `provider?`,
 `recordedAtEpochMs?`, `publishedAtEpochMs`).
 
 ## Server-Sent Events
@@ -211,17 +218,24 @@ polling. It never carries coordinates.
 Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`,
 `Connection: keep-alive`, `X-Accel-Buffering: no`.
 
-Event:
+Events:
 
 ```text
 event: location.updated
 data: {"deviceId":"<device-id>"}
+
+event: presence.updated
+data: {"deviceId":"<device-id>"}
 ```
 
-An event is emitted only after, in order: validation, ordering acceptance,
-durable persistence, and in-memory commit. No event is emitted for an ordering
-rejection (`409`), invalid request (`400`), persistence failure (`500`), or a
-heartbeat-only update.
+A `location.updated` event is emitted only after, in order: validation, ordering
+acceptance, durable persistence, and in-memory commit. No event is emitted for an
+ordering rejection (`409`), invalid request (`400`), persistence failure (`500`),
+or a location heartbeat-only update. A `presence.updated` event is emitted only
+on a device online/offline **transition** (never redundantly), from either a
+qualifying heartbeat or the presence sweeper. Both events are notifications: the
+relay remains the authoritative source and a viewer reads the current status
+through `GET /devices` (no status is trusted from the stream alone).
 
 Lifecycle: an initial `: connected` comment confirms the stream; `: keepalive`
 comments are sent about every 20 seconds. The broker is in-memory and
@@ -235,18 +249,19 @@ graceful shutdown.
 **Publishing (Android).** A foreground service acquires fixes adaptively: a
 network listener plus one-shot GPS refinement triggered by real evidence
 (startup, separated accuracy circles, a fresh poor fix, or map activation),
-guarded by a cooldown and in-flight/startup limits. A position is published
-when a fresh, validated fix has moved past an **accuracy-adaptive movement
-threshold** — `max(50 m, 2 × max(previous, current accuracy))` — since the last
-successfully published position, and at least a **2 s minimum interval** (a
-rate limit, never a periodic timer) has passed since that publication. Poor
-accuracy alone is never interpreted as movement: it only widens the required
-distance. A stationary device re-publishes the last position with the **same**
-`recordedAtEpochMs` roughly every **15 minutes** (a presence heartbeat),
-deferred while a transport backoff is active. Publication uses the LOCAL ->
-Tailscale transport. Movement is measured from the last published position, never
-from transient callbacks, and a failed network request never advances that
-baseline.
+guarded by a cooldown and in-flight/startup limits. The initial valid fix is
+published when sharing starts. After that, a position is published only when a
+fresh, validated fix has moved past an **accuracy-adaptive movement threshold**
+— `max(50 m, 2 × max(previous, current accuracy))` — since the last successfully
+published position (or it is a material accuracy improvement), and at least a
+**2 s minimum interval** (a rate limit, never a periodic timer) has passed since
+that publication. Poor accuracy alone is never interpreted as movement: it only
+widens the required distance. Location updates are **movement-driven, never
+time-driven**: a stationary device never re-publishes its position. A failed
+movement-triggered publication is retried at the backoff expiry without requiring
+another 50 m of movement. Publication uses the LOCAL -> Tailscale transport.
+Movement is measured from the last published position, never from transient
+callbacks, and a failed network request never advances that baseline.
 
 **Ordering (relay).** The relay enforces a strict per-device rule based on
 `recordedAtEpochMs`:
@@ -264,19 +279,49 @@ discards the stale fix, applies no transport backoff, does not count it as a
 failure, and waits for a newer eligible fix. Absent timestamps are accepted for
 legacy compatibility.
 
+**Device presence (Android + relay).** Presence is an independent dimension from
+location freshness:
+- **Location freshness** is derived from the accepted location's `recordedAtEpochMs`.
+- **Last seen** is server-received time of the latest qualifying communication:
+  an accepted location publish (including a heartbeat-only one) or a
+  `/presence` heartbeat. Viewer activity (`GET`s, the SSE subscription, nickname
+  writes) never refreshes it.
+- **Online** = qualifying activity within the last **90 s**; **offline** = none
+  for longer; **unknown** = no last-seen evidence (for example after a relay
+  restart, before fresh evidence).
+
+While the location foreground service runs, the app sends a coordinate-free
+`PUT /devices/{id}/presence` heartbeat on a target cadence of **30 s**. It never
+touches GPS or the location pipeline and its connection attempts are bounded by
+an exponential backoff (30 s → … → 5 min). The 30 s cadence is a target, not a
+guarantee under Android background limits or network loss. A `heartbeat` must
+never change location freshness, coordinates, accuracy, provider, speed or
+bearing.
+
+Presence is **ephemeral** on the relay (never persisted): the 90 s TTL is short,
+and after a restart a device is reported online only once a fresh heartbeat or
+location publish arrives, so a restart can never fabricate an online state from
+stale data. The relay ages devices even without new requests (a sweeper) and
+emits `presence.updated` only on a status transition. The relay serves
+`presence`/`lastSeenAtEpochMs` in `GET /devices`; the viewer refreshes through
+that GET and may age an online device to offline locally using the 90 s TTL.
+
 **Map synchronization (Android).** The map is refreshed by the SSE stream, not
 by periodic polling. The client subscribes, waits for `: connected`, performs an
-initial full GET, then processes `location.updated` events (conflated into a
-single follow-up GET). After every reconnection it repeats a full GET. The
-stream exists only while the map screen is active; leaving cancels the stream and
-pending retries. A stall detector restarts a stream that stays silent beyond the
-inactivity timeout; keepalives count as activity.
+initial full GET, then processes `location.updated` and `presence.updated`
+events (conflated into a single follow-up GET). After every reconnection it
+repeats a full GET. The stream exists only while the map screen is active;
+leaving cancels the stream and pending retries. A stall detector restarts a
+stream that stays silent beyond the inactivity timeout; keepalives count as
+activity.
 
 **Freshness and markers.** Position freshness (from `recordedAtEpochMs`) and
-presence freshness (from `publishedAtEpochMs`) are independent. A normal marker
-is plotted only for a current position; an old position is preserved as a "last
-known" (historical) marker. Freshness is re-classified locally over time without
-another relay request.
+device presence (the relay's online/offline/unknown, aged locally from
+`lastSeenAtEpochMs`) are independent. A normal marker is plotted only for a
+current position; an old position is preserved as a "last known" (historical)
+marker. Freshness is re-classified locally over time without another relay
+request. The device card shows the location age and the presence status
+separately; an online device is never implied to have a fresh GPS position.
 
 **Follow Mode.** Selecting a device starts camera-following; the camera animates
 only when the position actually moves. A single-pointer drag cancels following;
@@ -606,9 +651,16 @@ the Internet.
 
 - **Android PROD**: existing production application, unchanged.
 - **Android UAT**: Phase 6 SSE installed and functioning; map synchronization
-  validated. Physical movement / Follow Mode validation is still pending.
+  validated. Physical movement / Follow Mode validation is still pending. The
+  device-presence work (30 s heartbeat, 90 s online/offline TTL, SSE
+  `presence.updated`, Online/Offline card) is implemented and validated but not
+  yet installed — it requires the presence-capable relay first.
 - **Relay UAT**: Phase 6 SSE deployed and validated (`GET /events`, keepalives,
   and `location.updated` verified; Android UAT SSE synchronization works).
+  Device-presence support (`PUT /devices/{id}/presence`, `presence.updated`,
+  `presence`/`lastSeenAtEpochMs` in `GET /devices`) is implemented and validated
+  but **not deployed**; rollout must deploy Relay UAT before installing the new
+  Android UAT.
 - **Relay PROD**: not yet upgraded to Phase 6.
 
 UAT validation is not production deployment. Do not confuse the two.

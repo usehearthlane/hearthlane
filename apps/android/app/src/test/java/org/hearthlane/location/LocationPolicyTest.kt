@@ -117,7 +117,6 @@ class LocationPolicyTest {
         assertTrue(PublishDecisionReason.FIRST.publishes)
         assertTrue(PublishDecisionReason.MOVEMENT.publishes)
         assertTrue(PublishDecisionReason.MATERIAL_ACCURACY_UPGRADE.publishes)
-        assertTrue(PublishDecisionReason.PRESENCE.publishes)
         assertFalse(PublishDecisionReason.STALE.publishes)
         assertFalse(PublishDecisionReason.UNKNOWN_ACCURACY.publishes)
         assertFalse(PublishDecisionReason.BAD_ACCURACY.publishes)
@@ -127,7 +126,6 @@ class LocationPolicyTest {
         assertFalse(PublishDecisionReason.BACKOFF.publishes)
         assertFalse(PublishDecisionReason.BACKOFF_FLOOR.publishes)
         assertFalse(PublishDecisionReason.ORDERING_REJECTED.publishes)
-        assertFalse(PublishDecisionReason.PRESENCE_NOT_DUE.publishes)
         assertFalse(PublishDecisionReason.NO_PENDING.publishes)
     }
 }

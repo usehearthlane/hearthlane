@@ -2,10 +2,11 @@ package org.hearthlane.location
 
 import org.hearthlane.core.relay.DeviceLocation
 import org.hearthlane.core.relay.PositionFreshness
-import org.hearthlane.core.relay.PresenceFreshness
+import org.hearthlane.core.relay.DevicePresence
 import org.hearthlane.test.FakeRelayClient
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -111,7 +112,7 @@ class LocationsQueryTest {
         val result = queryFor(relay, clockMs = publishedAt + 2 * minute).run()
 
         assertEquals(PositionFreshness.UNKNOWN, result.devices.single().known().freshness)
-        assertEquals(PresenceFreshness.RECENT, result.devices.single().presence)
+        assertEquals(DevicePresence.ONLINE, result.devices.single().presence)
         assertTrue(publishedAt > now - 2 * 60 * minute)
     }
 
@@ -125,7 +126,37 @@ class LocationsQueryTest {
 
         val device = result.devices.single()
         assertTrue(device.position is PositionState.None)
-        assertEquals(PresenceFreshness.RECENT, device.presence)
+        assertEquals(DevicePresence.ONLINE, device.presence)
+    }
+
+    @Test
+    fun `device presence is carried independently from the position`() = runTest {
+        val relay = FakeRelayClient()
+        relay.publishPresence("onlineOnly")
+        relay.publishLocation("offlineWithLocation", DeviceLocation(1.0, 2.0, 5f, recordedAtEpochMs = 1_000L))
+        relay.markOffline("offlineWithLocation")
+
+        val result = queryFor(relay).run()
+
+        val byId = result.devices.associateBy { it.deviceId }
+        assertEquals(DevicePresence.ONLINE, byId["onlineOnly"]!!.presence)
+        assertTrue("an online device may have no position", byId["onlineOnly"]!!.position is PositionState.None)
+        assertEquals(DevicePresence.OFFLINE, byId["offlineWithLocation"]!!.presence)
+        assertTrue(
+            "an offline device keeps its last known position",
+            byId["offlineWithLocation"]!!.position is PositionState.Known,
+        )
+    }
+
+    @Test
+    fun `no presence evidence maps to unknown`() = runTest {
+        val relay = FakeRelayClient()
+        relay.setNickname("d1", "Car")
+
+        val result = queryFor(relay).run()
+
+        assertEquals(DevicePresence.UNKNOWN, result.devices.single().presence)
+        assertNull(result.devices.single().lastSeenAtEpochMs)
     }
 
     @Test
@@ -152,7 +183,7 @@ class LocationsQueryTest {
         val available = knownState("a", PositionFreshness.AVAILABLE, now - 1 * minute)
         val unknownB = knownState("b", PositionFreshness.UNKNOWN, now - 90 * minute)
         val unknownC = knownState("c", PositionFreshness.UNKNOWN, now - 120 * minute)
-        val noPosition = DeviceLocationState("d", "D", PositionState.None, null, PresenceFreshness.UNKNOWN)
+        val noPosition = DeviceLocationState("d", "D", PositionState.None, DevicePresence.UNKNOWN, null)
 
         // AVAILABLE projects a normal marker and never a historical one.
         assertTrue(available.toMarker()?.deviceId == "a")
@@ -177,7 +208,7 @@ class LocationsQueryTest {
             knownState("a", PositionFreshness.AVAILABLE, now - 1 * minute),
             knownState("b", PositionFreshness.STALE, now - 20 * minute),
             knownState("c", PositionFreshness.UNKNOWN, now - 90 * minute),
-            DeviceLocationState("d", "D", PositionState.None, null, PresenceFreshness.UNKNOWN),
+            DeviceLocationState("d", "D", PositionState.None, DevicePresence.UNKNOWN, null),
         )
 
         assertEquals(listOf("a", "b"), devices.mapNotNull { it.toMarker() }.map { it.deviceId })
@@ -195,7 +226,7 @@ class LocationsQueryTest {
                 recordedAtEpochMs = recordedAt,
                 freshness = freshness,
             ),
-            publishedAtEpochMs = recordedAt,
-            presence = PresenceFreshness.RECENT,
+            presence = DevicePresence.ONLINE,
+            lastSeenAtEpochMs = recordedAt,
         )
 }

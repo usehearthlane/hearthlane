@@ -11,9 +11,13 @@ package broker
 
 import "sync"
 
-// Event is a notification that the last known location of a device changed.
+// Event is a notification that something relevant about a device changed. The
+// Type distinguishes (for example) a location change from a presence change;
+// the empty value means a location change (the pre-presence contract). Only the
+// affected device is carried; payloads never include coordinates or secrets.
 type Event struct {
 	DeviceID string
+	Type     string
 }
 
 // DefaultQueueSize is the per-subscriber buffer used when no explicit size is

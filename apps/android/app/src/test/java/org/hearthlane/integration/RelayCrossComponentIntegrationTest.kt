@@ -540,12 +540,12 @@ class RelayCrossComponentIntegrationTest {
     }
 
     @Test
-    fun `the real publisher suppresses a rejected heartbeat and never resends it`() = runTest {
+    fun `a stationary publisher never republishes even when another writer moved the relay ahead`() = runTest {
         val relay = RelayInstance(assumeRelayBinary())
         try {
             val transport = InlineJvmRelayTransport()
             val client = HttpRelayClient(transport, relay.baseUrl, timeoutMs = 5_000L)
-            val deviceId = "it-heartbeat-pub"
+            val deviceId = "it-movement-pub"
 
             val clock = longArrayOf(0L)
             var attempts = 0
@@ -568,26 +568,9 @@ class RelayCrossComponentIntegrationTest {
             // Another writer moves the relay ahead of the publisher's position.
             assertEquals(204, client.publishLocation(deviceId, DeviceLocation(1.0, 1.0, 10f, 999_999L)))
 
-            // Drive the monotonic clock to make presence due (15 min interval),
-            // keeping the virtual scheduler and the machine clock aligned.
+            // Hours of idle Ticks with no movement: there is no periodic 15-minute
+            // republish, so the machine must NOT generate any further attempt.
             var elapsed = 0L
-            while (elapsed < 900_000L) {
-                val step = minOf(30_000L, 900_000L - elapsed)
-                advanceTimeBy(step)
-                clock[0] = testScheduler.currentTime
-                runCurrent()
-                elapsed += step
-            }
-            runCurrent()
-
-            assertEquals("the heartbeat was attempted once", 2, attempts)
-            assertEquals("no presence success was recorded", 0, publisher.state.value.presenceCount)
-            assertEquals(1, publisher.state.value.orderingRejectedCount)
-            assertEquals("PRESENCE", publisher.state.value.lastOrderingRejectedKind)
-            assertFalse(publisher.state.value.backoffActive)
-
-            // Far past the presence interval: still never resent.
-            elapsed = 0L
             while (elapsed < 3_600_000L) {
                 val step = minOf(30_000L, 3_600_000L - elapsed)
                 advanceTimeBy(step)
@@ -596,8 +579,15 @@ class RelayCrossComponentIntegrationTest {
                 elapsed += step
             }
             runCurrent()
-            assertEquals("the stale heartbeat is never resent", 2, attempts)
-            assertEquals(0, publisher.state.value.presenceCount)
+
+            assertEquals("a stationary device must never republish", 1, attempts)
+            assertEquals(1, publisher.state.value.publishCount)
+
+            // A genuinely newer movement fix publishes through the ordering guard.
+            publisher.submitFix(sample(2.0, recordedAt = 1_000_000L))
+            runCurrent()
+            assertEquals(2, attempts)
+            assertEquals(2, publisher.state.value.publishCount)
 
             publisher.stop()
         } finally {

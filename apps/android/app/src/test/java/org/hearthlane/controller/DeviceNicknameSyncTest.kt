@@ -75,6 +75,7 @@ class DeviceNicknameSyncTest {
         val settings = settings(backgroundScope)
         val failing = object : RelayClient {
             override suspend fun publishLocation(deviceId: String, location: DeviceLocation): Int = 204
+            override suspend fun publishPresence(deviceId: String): Int = 204
             override suspend fun listDevices(): List<DeviceInfo> = emptyList()
             override suspend fun getLocation(deviceId: String): DeviceLocation? = null
             override suspend fun setNickname(deviceId: String, nickname: String) {

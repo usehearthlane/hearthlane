@@ -144,7 +144,10 @@ class StationaryDeviceMovementTest {
     }
 
     @Test
-    fun `presence keeps publishing while the stationary device stays locked`() {
+    fun `a stationary device never republishes its position after many ticks`() {
+        // Location updates are movement-driven: even after hours of periodic
+        // Tick evaluation with no movement, the machine must never produce a
+        // time-driven position publish (the legacy 15-minute re-publish is gone).
         val machine = LocationPublisherMachine(PublishSimulation::haversineMeters)
         var state = MachineState()
         val first = machine.step(
@@ -154,25 +157,27 @@ class StationaryDeviceMovementTest {
             ),
             nowMs = 0L,
         )
+        assertTrue(first.actions.singleOrNull() is MachineAction.PublishPosition)
         state = machine.step(
             first.state,
-            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.SUCCESS),
             nowMs = 0L,
         ).state
+        assertEquals(1, state.publishCount)
         assertEquals(1L, state.lastPublished!!.recordedAtEpochMs)
 
-        // 20 quiet minutes with no new fix: the periodic Tick drives presence.
-        val presence = machine.step(state, MachineCommand.Tick, nowMs = 20 * 60_000L)
-        assertTrue(presence.actions.singleOrNull() is MachineAction.PublishPresence)
-        assertEquals(PublishDecisionReason.PRESENCE, presence.state.lastPresenceDecision)
-
-        val after = machine.step(
-            presence.state,
-            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.PRESENCE),
-            nowMs = 20 * 60_000L,
-        ).state
-        assertEquals(1, after.presenceCount)
-        assertEquals("presence never moves the published position", base, after.lastPublished!!.latitude, 0.0)
-        assertNull("no position pending exists for a locked device", after.pending)
+        // Hours of silent Tick evaluation with no new fixes or movement.
+        var now = 60_000L
+        repeat(8) { i ->
+            val tick = machine.step(state, MachineCommand.Tick, nowMs = now)
+            assertTrue(
+                "tick at ${now / 60_000} min must not republish a locked position",
+                tick.actions.isEmpty(),
+            )
+            state = tick.state
+            now += 60 * 60_000L
+        }
+        assertEquals("the publish count never advances without movement", 1, state.publishCount)
+        assertNull("no position pending exists for a locked device", state.pending)
     }
 }

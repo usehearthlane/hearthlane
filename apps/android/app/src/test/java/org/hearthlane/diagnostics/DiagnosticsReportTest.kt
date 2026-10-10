@@ -92,7 +92,6 @@ class DiagnosticsReportTest {
             publisherMode = "Background",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = "16:57:13",
             lastPublishResult = "Success",
             lastSuccessfulPublish = "16:57:13",
@@ -116,7 +115,6 @@ class DiagnosticsReportTest {
         assertTrue(report.contains("Publisher mode: Background"))
         assertTrue(report.contains("Minimum publish interval: 30 sec"))
         assertTrue(report.contains("Movement threshold: 100 m"))
-        assertTrue(report.contains("Presence interval: 15 min"))
         assertTrue(report.contains("Last publish attempt: 16:57:13"))
         assertTrue(report.contains("Last publish result: Success"))
         assertTrue(report.contains("Last successful publish: 16:57:13"))
@@ -141,7 +139,6 @@ class DiagnosticsReportTest {
             publisherMode = "Disabled",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = null,
             lastPublishResult = null,
             lastSuccessfulPublish = null,
@@ -169,7 +166,6 @@ class DiagnosticsReportTest {
             publisherMode = "Background",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = "16:57:13",
             lastPublishResult = "HTTP 5xx",
             lastSuccessfulPublish = null,
@@ -199,7 +195,6 @@ class DiagnosticsReportTest {
             publisherMode = "Background",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = "16:57:13",
             lastPublishResult = "Success",
             lastSuccessfulPublish = "16:57:13",
@@ -252,7 +247,6 @@ class DiagnosticsReportTest {
             publisherMode = "Background",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = "16:57:13",
             lastPublishResult = "Success",
             lastSuccessfulPublish = "16:57:13",
@@ -263,18 +257,12 @@ class DiagnosticsReportTest {
             lastFixDecision = "ACCEPTED_MOVEMENT",
             lastPublishDecision = "PUBLISH MOVEMENT",
             backoff = "active attempt 2, 90 sec remaining",
-            presenceCount = 3,
-            lastPresenceAt = "1h02m03s",
-            lastPresenceDecision = "PRESENCE",
         )
         val report = DiagnosticsReport.build(snapshot.copy(location = location))
 
         assertTrue(report.contains("Last fix decision: ACCEPTED_MOVEMENT"))
         assertTrue(report.contains("Last publish decision: PUBLISH MOVEMENT"))
         assertTrue(report.contains("Backoff: active attempt 2, 90 sec remaining"))
-        assertTrue(report.contains("Presence count: 3"))
-        assertTrue(report.contains("Last presence at: 1h02m03s (elapsed)"))
-        assertTrue(report.contains("Last presence decision: PRESENCE"))
     }
 
     @Test
@@ -289,7 +277,6 @@ class DiagnosticsReportTest {
             publisherMode = "Background",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = null,
             lastPublishResult = null,
             lastSuccessfulPublish = null,
@@ -306,9 +293,6 @@ class DiagnosticsReportTest {
         assertTrue(report.contains("Last fix decision: n/a"))
         assertTrue(report.contains("Last publish decision: n/a"))
         assertTrue(report.contains("Backoff: none"))
-        assertTrue(report.contains("Presence count: 0"))
-        assertTrue(report.contains("Last presence at: Never"))
-        assertTrue(report.contains("Last presence decision: n/a"))
         assertTrue(report.contains("Location tsnet last start at: Never"))
         assertTrue(report.contains("Location tsnet last stop at: Never"))
     }
@@ -325,7 +309,6 @@ class DiagnosticsReportTest {
             publisherMode = "Map active",
             minPublishIntervalLabel = "30 sec",
             movementThresholdLabel = "100 m",
-            presenceIntervalLabel = "15 min",
             lastPublishAttempt = "16:57:13",
             lastPublishResult = "Success",
             lastSuccessfulPublish = "16:57:13",

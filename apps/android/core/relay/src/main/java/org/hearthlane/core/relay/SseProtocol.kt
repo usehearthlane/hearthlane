@@ -35,6 +35,14 @@ sealed interface RelaySseEvent {
     /** A `location.updated` notification carrying only the device identifier. */
     data class LocationUpdated(val deviceId: String) : RelaySseEvent
 
+    /**
+     * A `presence.updated` notification carrying only the device identifier.
+     * It signals a device online/offline transition; the authoritative status
+     * is read back through `GET /devices`. Like every SSE frame it never
+     * carries coordinates.
+     */
+    data class PresenceUpdated(val deviceId: String) : RelaySseEvent
+
     /** A well-formed frame whose event name is not part of the contract. */
     data class Unknown(val event: String?) : RelaySseEvent
 
@@ -104,6 +112,7 @@ class SseFrameParser {
 object RelaySseDecoder {
 
     const val EVENT_LOCATION_UPDATED = "location.updated"
+    const val EVENT_PRESENCE_UPDATED = "presence.updated"
     const val COMMENT_CONNECTED = "connected"
     const val COMMENT_KEEPALIVE = "keepalive"
 
@@ -116,6 +125,9 @@ object RelaySseDecoder {
         is SseItem.Event -> when (item.name) {
             EVENT_LOCATION_UPDATED -> RelayContractJson.parseEventDeviceId(item.data)
                 ?.let { RelaySseEvent.LocationUpdated(it) }
+                ?: RelaySseEvent.Malformed
+            EVENT_PRESENCE_UPDATED -> RelayContractJson.parseEventDeviceId(item.data)
+                ?.let { RelaySseEvent.PresenceUpdated(it) }
                 ?: RelaySseEvent.Malformed
             else -> RelaySseEvent.Unknown(item.name)
         }

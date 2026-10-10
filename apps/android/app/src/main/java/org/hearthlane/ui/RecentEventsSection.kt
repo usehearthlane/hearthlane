@@ -49,9 +49,10 @@ import java.time.LocalDate
 
 /**
  * Reusable recent-events content for a single camera, exposed as items of an
- * existing scrollable list. The Camera Detail composes it into a single
- * [LazyColumn] (Live player + events), so the whole page scrolls in any
- * orientation without nested lazy scrolling.
+ * existing scrollable list. The event-detail screen composes it into its own
+ * [LazyColumn]; the camera screen appends it to a scrollable [LazyColumn]
+ * that is separate from the pinned live player, so scrolling the events never
+ * touches the player's lifecycle.
  */
 @Composable
 internal fun RecentEventsSection(

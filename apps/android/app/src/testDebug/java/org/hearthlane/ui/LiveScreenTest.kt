@@ -5,7 +5,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import org.hearthlane.controller.RecentEventsController
 import org.hearthlane.core.connectivity.HttpBytesGetter
@@ -165,6 +169,57 @@ class LiveScreenTest {
         )
     }
 
+    @Test
+    fun `scrolling the event list never recreates or releases the live player`() = runTest {
+        val gateway = RoutingTsnetGateway()
+        val events = createEventsController(
+            getter = manyEventsGetter(40),
+            limit = 40,
+        )
+
+        composeTestRule.setContent { screen(gateway, events) }
+        composeTestRule.waitForIdle()
+        events.loadInitial()
+        advanceUntilIdle()
+        composeTestRule.waitForIdle()
+
+        fun logLines(containing: String): Int = ShadowLog.getLogs().count {
+            it.tag == "Hearthlane" && it.msg.contains(containing)
+        }
+
+        val createdBefore = logLines("player created for transport=")
+        val releasedBefore = logLines("player released")
+        val discoveriesBefore = gateway.requestedUrls.count { it.contains("/api/go2rtc/streams") }
+
+        // Scroll the recent-events list far down and back up. With the player
+        // pinned outside the scrollable list, the LiveView (and its stream
+        // session) must survive every scroll gesture.
+        repeat(8) {
+            composeTestRule.onRoot().performTouchInput { swipeUp() }
+            composeTestRule.waitForIdle()
+        }
+        repeat(8) {
+            composeTestRule.onRoot().performTouchInput { swipeDown() }
+            composeTestRule.waitForIdle()
+        }
+
+        assertEquals(
+            "scrolling the events must never create another player",
+            createdBefore,
+            logLines("player created for transport="),
+        )
+        assertEquals(
+            "scrolling the events must never release the player",
+            releasedBefore,
+            logLines("player released"),
+        )
+        assertEquals(
+            "scrolling the events must never trigger a new stream discovery",
+            discoveriesBefore,
+            gateway.requestedUrls.count { it.contains("/api/go2rtc/streams") },
+        )
+    }
+
     @Composable
     private fun screen(
         gateway: RoutingTsnetGateway,
@@ -188,12 +243,15 @@ class LiveScreenTest {
         )
     }
 
-    private fun TestScope.createEventsController(getter: HttpBytesGetter): RecentEventsController =
+    private fun TestScope.createEventsController(
+        getter: HttpBytesGetter,
+        limit: Int = 2,
+    ): RecentEventsController =
         RecentEventsController(
             api = FrigateEventApi(getter),
             cameraId = "backyard",
             baseUrl = { "http://frigate:5000" },
-            limit = 2,
+            limit = limit,
             scope = this,
         )
 
@@ -206,6 +264,27 @@ class LiveScreenTest {
                     url,
                     """[{"id":"a","camera":"backyard","label":"person","start_time":1787072293.5,"end_time":1787072303.5,"has_clip":true,"has_snapshot":true,"zones":[]}]""".toByteArray(),
                 )
+        }
+
+    /** An events response with [count] distinct events so the list overflows. */
+    private fun manyEventsGetter(count: Int): HttpBytesGetter =
+        object : HttpBytesGetter {
+            override suspend fun getBytes(url: String, timeoutMs: Long): HttpBytesResult {
+                val events = buildList {
+                    repeat(count) { i ->
+                        val start = 1787072293.5 + i * 60.0
+                        add(
+                            """{"id":"e$i","camera":"backyard","label":"person","start_time":$start,"end_time":${start + 10.0},"has_clip":true,"has_snapshot":true,"zones":[]}""",
+                        )
+                    }
+                }
+                return HttpBytesResult(
+                    200,
+                    "application/json",
+                    url,
+                    "[${events.joinToString(",")}]".toByteArray(),
+                )
+            }
         }
 
     private inner class RoutingTsnetGateway : TsnetGateway {

@@ -120,6 +120,61 @@ internal class RelayPublishSession(
     }
 
     /**
+     * Sends a lightweight presence heartbeat through the best transport,
+     * sharing the same connection/lifecycle rules as [publish] but carrying no
+     * coordinates. The node claim is released in `finally` exactly like a
+     * location publish, so a heartbeat never keeps the remote node alive.
+     */
+    suspend fun publishPresence(deviceId: String): Int {
+        lifecycle.onPublishAttempt(networkType())
+        val startedAt = clockMs()
+        try {
+            val client = client()
+            val transport = lastTransport?.name
+            emitEvent(
+                LocationEvent(
+                    LocationEventLog.EVENT_PUBLISH_START,
+                    listOf("transport" to transport),
+                ),
+            )
+            val status = client.publishPresence(deviceId)
+            val elapsedMs = clockMs() - startedAt
+            lifecycle.onPublishSuccess(transport)
+            emitEvent(
+                LocationEvent(
+                    LocationEventLog.EVENT_PUBLISH_SUCCESS,
+                    listOf(
+                        "transport" to transport,
+                        "elapsedMs" to elapsedMs,
+                    ),
+                ),
+            )
+            return status
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lifecycle.onPublishFailure(lastTransport?.name)
+            emitEvent(
+                LocationEvent(
+                    LocationEventLog.EVENT_PUBLISH_FAILURE,
+                    listOf(
+                        "transport" to lastTransport?.name,
+                        "category" to LocationEventLog.classifyFailure(e),
+                        "elapsedMs" to (clockMs() - startedAt),
+                    ),
+                ),
+            )
+            throw e
+        } finally {
+            if (lastTransport == RelayTransportKind.TAILSCALE) {
+                invalidate()
+            }
+            runCatching { gateway.stopIfRunning() }
+            lifecycle.onNodeStop()
+        }
+    }
+
+    /**
      * Returns a [RelayClient] bound to the currently active transport,
      * connecting LOCAL then Tailscale on the first call (or after
      * [invalidate]).

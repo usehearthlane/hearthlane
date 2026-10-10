@@ -361,7 +361,7 @@ class LocationPublisherMachineTest {
         val state = MachineState(pending = pending)
         val transition = machine.step(
             state,
-            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.SUCCESS),
             nowMs = 5_000L,
         )
 
@@ -379,7 +379,7 @@ class LocationPublisherMachineTest {
         val state = MachineState(pending = pending)
         val transition = machine.step(
             state,
-            MachineCommand.PublishResult(PublishOutcome.FAILURE, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.FAILURE),
             nowMs = 5_000L,
         )
 
@@ -400,7 +400,7 @@ class LocationPublisherMachineTest {
         repeat(6) { i ->
             state = machine.step(
                 state,
-                MachineCommand.PublishResult(PublishOutcome.FAILURE, PublishKind.POSITION),
+                MachineCommand.PublishResult(PublishOutcome.FAILURE),
                 now,
             ).state
             deadlines += state.backoffUntilMs!!
@@ -430,7 +430,7 @@ class LocationPublisherMachineTest {
         // A failed retry escalates the sequence; a successful one resets it.
         val failed = machine.step(
             transition.state,
-            MachineCommand.PublishResult(PublishOutcome.FAILURE, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.FAILURE),
             nowMs = 60_000L,
         ).state
         assertEquals(2, failed.consecutiveFailures)
@@ -651,112 +651,66 @@ class LocationPublisherMachineTest {
         assertNull(transition.decision)
     }
 
-    // ------------------------------------------------------------ PRESENCE
+    // -------------------------------------------- MOVEMENT-DRIVEN ONLY
 
     @Test
-    fun `presence is due five minutes after the last network success`() {
+    fun `ticks never publish an unchanged stationary position`() {
         val state = MachineState(
-            lastPublished = published(publishedAtMs = 0L),
-            lastNetworkAttemptAtMs = 0L,
-            lastNetworkSuccessAtMs = 0L,
-        )
-        val transition = machine.step(state, MachineCommand.Tick, nowMs = 300_000L)
-
-        assertEquals(1, transition.actions.size)
-        val action = transition.actions.single()
-        assertTrue("must be a presence publish", action is MachineAction.PublishPresence)
-        val presence = action as MachineAction.PublishPresence
-        assertEquals("presence re-PUTs the identical recordedAt", 1L, presence.position.recordedAtEpochMs)
-        assertEquals("presence re-PUTs the identical position", 1.0, presence.position.latitude, 0.0)
-        assertEquals(PublishDecisionReason.PRESENCE, transition.state.lastPresenceDecision)
-    }
-
-    @Test
-    fun `presence is skipped while the network success is recent`() {
-        val state = MachineState(
+            pending = PendingFix(fix(latitude = 1.0, recordedAt = 2L), arrivedAtMs = 4 * 60 * 60_000L - 60_000L),
             lastPublished = published(),
             lastNetworkAttemptAtMs = 0L,
             lastNetworkSuccessAtMs = 0L,
         )
-        val transition = machine.step(state, MachineCommand.Tick, nowMs = 240_000L)
-
+        // Even later, a Tick with an unchanged (still fresh) pending never
+        // publishes: location updates are movement-driven, never time-driven.
+        val transition = machine.step(state, MachineCommand.Tick, nowMs = 4 * 60 * 60_000L)
         assertTrue(transition.actions.isEmpty())
-        assertEquals(PublishDecisionReason.PRESENCE_NOT_DUE, transition.state.lastPresenceDecision)
+        assertEquals(PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD, transition.decision?.reason)
     }
 
     @Test
-    fun `presence respects the fifteen minute interval`() {
-        val state = MachineState(
-            lastPublished = published(),
-            lastNetworkAttemptAtMs = 0L,
-            lastNetworkSuccessAtMs = 300_000L,
-            lastPresenceAtMs = 300_000L,
-        )
-        val early = machine.step(state, MachineCommand.Tick, nowMs = 600_000L)
-        assertTrue(early.actions.isEmpty())
-        assertEquals(PublishDecisionReason.PRESENCE_NOT_DUE, early.state.lastPresenceDecision)
-
-        val due = machine.step(state, MachineCommand.Tick, nowMs = 1_200_000L)
-        assertEquals(1, due.actions.size)
-        assertEquals(PublishDecisionReason.PRESENCE, due.state.lastPresenceDecision)
-    }
-
-    @Test
-    fun `presence is deferred during backoff`() {
-        val state = MachineState(
-            lastPublished = published(),
-            consecutiveFailures = 1,
-            backoffUntilMs = 1_000_000L,
-            lastNetworkAttemptAtMs = 0L,
-            lastNetworkSuccessAtMs = 0L,
-        )
-        val transition = machine.step(state, MachineCommand.Tick, nowMs = 400_000L)
-
-        assertTrue("no presence during backoff", transition.actions.isEmpty())
-        assertNull("presence is not evaluated while backing off", transition.state.lastPresenceDecision)
-    }
-
-    @Test
-    fun `no published position means no presence`() {
-        val transition = machine.step(MachineState(), MachineCommand.Tick, nowMs = 1_000_000L)
-        assertTrue(transition.actions.isEmpty())
-        assertEquals(PublishDecisionReason.PRESENCE_NOT_DUE, transition.state.lastPresenceDecision)
-    }
-
-    @Test
-    fun `presence success advances presence without touching the position or pending`() {
-        val pending = PendingFix(fix(latitude = 2.0, recordedAt = 2L), arrivedAtMs = 0L)
+    fun `a failed movement publish is retried at backoff expiry without new movement`() {
+        // A movement publish FAILS; the pending keeps the moved fix. At backoff
+        // expiry the Tick republishes the SAME fix - no new 50 m needed.
+        val pending = PendingFix(fix(latitude = 1.002, recordedAt = 2L), arrivedAtMs = 0L)
         val state = MachineState(
             pending = pending,
-            lastPublished = published(),
-            lastNetworkAttemptAtMs = 300_000L,
-            lastNetworkSuccessAtMs = 300_000L,
-        )
-        val transition = machine.step(
-            state,
-            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.PRESENCE),
-            nowMs = 900_000L,
+            lastPublished = published(recordedAt = 1L),
+            consecutiveFailures = 1,
+            backoffUntilMs = 60_000L,
+            lastFailureAtMs = 0L,
+            lastNetworkAttemptAtMs = 0L,
         )
 
-        assertEquals(1, transition.state.presenceCount)
-        assertEquals(900_000L, transition.state.lastPresenceAtMs)
-        assertEquals(0, transition.state.consecutiveFailures)
-        assertEquals("presence never replaces the pending", pending, transition.state.pending)
-        assertEquals("presence never alters the published position", 1L, transition.state.lastPublished!!.recordedAtEpochMs)
+        val retry = machine.step(state, MachineCommand.Tick, nowMs = 60_000L)
+        val republished = assertPublishesPosition(retry, PublishDecisionReason.MOVEMENT)
+        assertEquals("the retry reuses the failed movement fix", 1.002, republished.fix.latitude, 0.0)
     }
 
     @Test
-    fun `presence failure enters the same backoff sequence`() {
-        val state = MachineState(lastPublished = published())
-        val transition = machine.step(
-            state,
-            MachineCommand.PublishResult(PublishOutcome.FAILURE, PublishKind.PRESENCE),
-            nowMs = 100_000L,
+    fun `a fresh machine after a restart republishes the initial position`() {
+        // A restart (new service/process) starts with no published baseline;
+        // the first valid fix is the new initial publication.
+        val firstRun = machine.step(
+            MachineState(),
+            MachineCommand.Fix(fix(latitude = 1.0, recordedAt = 100L)),
+            nowMs = 0L,
         )
+        assertPublishesPosition(firstRun, PublishDecisionReason.FIRST)
+        val success = machine.step(
+            firstRun.state,
+            MachineCommand.PublishResult(PublishOutcome.SUCCESS),
+            nowMs = 5_000L,
+        ).state
+        assertEquals(100L, success.lastPublished!!.recordedAtEpochMs)
 
-        assertEquals(1, transition.state.consecutiveFailures)
-        assertEquals(160_000L, transition.state.backoffUntilMs)
-        assertEquals("no presence success was recorded", 0, transition.state.presenceCount)
+        // "Restart": a brand-new machine (no lastPublished) publishes again.
+        val restarted = machine.step(
+            MachineState(),
+            MachineCommand.Fix(fix(latitude = 1.1, recordedAt = 200L)),
+            nowMs = 60_000L,
+        )
+        assertPublishesPosition(restarted, PublishDecisionReason.FIRST)
     }
 
     // --------------------------------------------- ORDERING REJECTION (409)
@@ -768,7 +722,7 @@ class LocationPublisherMachineTest {
 
         val transition = machine.step(
             state,
-            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED),
             nowMs = 50_000L,
         )
 
@@ -780,7 +734,6 @@ class LocationPublisherMachineTest {
         assertEquals("no publish is counted", 0, transition.state.publishCount)
         assertEquals(1, transition.state.orderingRejectedCount)
         assertEquals("the rejected recordedAt becomes the ordering floor", 2L, transition.state.orderingFloorRecordedAtMs)
-        assertTrue("presence is suppressed while the relay is ahead", transition.state.presenceSuppressed)
         assertEquals(PublishDecisionReason.ORDERING_REJECTED, transition.state.lastDecision)
     }
 
@@ -806,7 +759,6 @@ class LocationPublisherMachineTest {
         val state = MachineState(
             lastPublished = published(recordedAt = 1L, publishedAtMs = 0L),
             orderingFloorRecordedAtMs = 2L,
-            presenceSuppressed = true,
             lastNetworkSuccessAtMs = 0L,
         )
 
@@ -820,64 +772,34 @@ class LocationPublisherMachineTest {
     }
 
     @Test
-    fun `position success clears the ordering floor and re-enables presence`() {
+    fun `position success clears the ordering floor`() {
         val pending = PendingFix(fix(latitude = 2.0, recordedAt = 3L), arrivedAtMs = 0L)
         val state = MachineState(
             pending = pending,
             lastPublished = published(recordedAt = 1L),
             orderingFloorRecordedAtMs = 2L,
-            presenceSuppressed = true,
         )
 
         val transition = machine.step(
             state,
-            MachineCommand.PublishResult(PublishOutcome.SUCCESS, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.SUCCESS),
             nowMs = 50_000L,
         )
 
         assertNull(transition.state.orderingFloorRecordedAtMs)
-        assertFalse(transition.state.presenceSuppressed)
         assertEquals(3L, transition.state.lastPublished!!.recordedAtEpochMs)
-    }
-
-    @Test
-    fun `presence ordering rejection does not backoff and suppresses presence`() {
-        val state = MachineState(
-            lastPublished = published(recordedAt = 1L),
-            lastNetworkAttemptAtMs = 0L,
-            lastNetworkSuccessAtMs = 0L,
-        )
-
-        val rejected = machine.step(
-            state,
-            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.PRESENCE),
-            nowMs = 600_000L,
-        )
-
-        assertEquals(0, rejected.state.consecutiveFailures)
-        assertNull(rejected.state.backoffUntilMs)
-        assertTrue(rejected.state.presenceSuppressed)
-        assertEquals(1, rejected.state.orderingRejectedCount)
-        assertEquals("the stored presence timestamp becomes the floor", 1L, rejected.state.orderingFloorRecordedAtMs)
-        assertEquals(PublishDecisionReason.ORDERING_REJECTED, rejected.state.lastPresenceDecision)
-        assertEquals("no presence success was recorded", 0, rejected.state.presenceCount)
-
-        // The suppressed heartbeat is never retried, even long after the interval.
-        val later = machine.step(rejected.state, MachineCommand.Tick, nowMs = 3_600_000L)
-        assertTrue("suppressed presence must not be attempted", later.actions.isEmpty())
-        assertEquals(PublishDecisionReason.PRESENCE_NOT_DUE, later.state.lastPresenceDecision)
     }
 
     @Test
     fun `a repeated rejection keeps the highest ordering floor`() {
         val first = machine.step(
             MachineState(pending = PendingFix(fix(recordedAt = 2L), arrivedAtMs = 0L)),
-            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED),
             nowMs = 10_000L,
         )
         val second = machine.step(
             first.state.copy(pending = PendingFix(fix(recordedAt = 8L), arrivedAtMs = 0L)),
-            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED, PublishKind.POSITION),
+            MachineCommand.PublishResult(PublishOutcome.ORDERING_REJECTED),
             nowMs = 20_000L,
         )
 

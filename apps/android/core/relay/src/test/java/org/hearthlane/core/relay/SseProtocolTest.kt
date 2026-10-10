@@ -40,6 +40,20 @@ class SseProtocolTest {
     }
 
     @Test
+    fun `presence updated event frames name and data`() {
+        val items = parse("event: presence.updated", "data: {\"deviceId\":\"d1\"}", "")
+        assertEquals(1, items.size)
+        val event = RelaySseDecoder.decode(items.single())
+        assertEquals(RelaySseEvent.PresenceUpdated("d1"), event)
+    }
+
+    @Test
+    fun `malformed presence event decodes to Malformed`() {
+        val items = parse("event: presence.updated", "data: {}", "")
+        assertEquals(RelaySseEvent.Malformed, RelaySseDecoder.decode(items.single()))
+    }
+
+    @Test
     fun `multi-line data is joined with newline`() {
         val items = parse("data: line1", "data: line2", "")
         val event = items.single() as SseItem.Event

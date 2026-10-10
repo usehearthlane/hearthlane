@@ -289,6 +289,13 @@ type DeviceSummary struct {
 	HasLocation        bool     `json:"hasLocation"`
 	PublishedAtEpochMs *int64   `json:"publishedAtEpochMs,omitempty"`
 	Accuracy           *float64 `json:"accuracy,omitempty"`
+	// Presence is the online/offline/unknown status, computed by the server
+	// from its ephemeral last-seen tracker. It is not part of the persisted
+	// state and is always present in the response.
+	Presence string `json:"presence"`
+	// LastSeenAtEpochMs is the server-received time of the last qualifying
+	// communication, omitted when unknown.
+	LastSeenAtEpochMs *int64 `json:"lastSeenAtEpochMs,omitempty"`
 }
 
 func (s *State) DeviceList() []DeviceSummary {

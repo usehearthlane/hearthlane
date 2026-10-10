@@ -137,8 +137,6 @@ class LocationForegroundServiceTest {
         assertEquals(2, LocationPolicy.MIN_PUBLISH_INTERVAL_SECONDS)
         assertEquals(3 * 60_000L, LocationPolicy.MAX_FIX_AGE_FOR_PUBLISH_MS)
         assertEquals(50.0, LocationPolicy.BASE_MOVEMENT_THRESHOLD_METERS, 0.0)
-        assertEquals(15, LocationPolicy.PRESENCE_INTERVAL_MINUTES)
-        assertEquals(15 * 60_000L, LocationPolicy.PRESENCE_INTERVAL_MS)
         assertEquals(60_000L, LocationPolicy.BACKOFF_FLOOR_MS)
         assertEquals(2_000L, AcquisitionPolicy.NETWORK_MIN_TIME_MS)
         assertEquals(10.0, AcquisitionPolicy.NETWORK_MIN_DISTANCE_METERS, 0.0)
