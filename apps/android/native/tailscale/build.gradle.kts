@@ -49,26 +49,76 @@ val explodedDir = layout.buildDirectory.dir("tsembed-exploded")
 val goClassesJar = explodedDir.map { it.file("classes.jar") }
 
 // The netlinkrib fix (README.md, Tailscale networking) is required to run tsnet
-// on Android 11+. The isolated patched toolchain at <repo>/go-patched is used
-// by default when present so the standard `./gradlew assembleDebug` produces a
-// device-working APK. An explicit -PgoToolchainRoot still wins; builds without a
-// patched toolchain fall back to the standard Go toolchain (CI-safe, but
-// tsnet.Start() will fail with `netlinkrib: permission denied` on Android 11+
-// devices).
-val defaultPatchedGo = rootProject.layout.projectDirectory.dir("go-patched").asFile
-val resolvedGoToolchain = providers.gradleProperty("goToolchainRoot").orNull
-    ?: defaultPatchedGo.resolve("bin/go").takeIf { it.exists() }?.let { defaultPatchedGo.absolutePath }
-    ?: ""
+// on Android 11+: the embedded node uses the netlink route/interface query that
+// Android SELinux denies, so a stock Go toolchain produces a device-broken APK.
+// The isolated patched toolchain at <repo>/go-patched is used by default when
+// present; an explicit -PgoToolchainRoot still wins. There is NO fallback to the
+// stock toolchain: a build without a valid patched toolchain FAILS FAST
+// (validateTailscaleToolchain). The generated native library is re-verified on
+// every build (verifyTailscaleNetlinkFallback) so an unpatched or stale AAR can
+// never reach an APK.
+val explicitPatchedGo =
+    providers.gradleProperty("goToolchainRoot").orNull?.trim()?.takeIf { it.isNotBlank() }
+// Canonical patched-toolchain location: <monorepo root>/go-patched (matches the
+// documented -PgoToolchainRoot=/workspace/go-patched usage). The Gradle root
+// lives at apps/android, so the repository root is two levels up; a standalone
+// checkout falls back to the Gradle root (legacy location).
+val repoRootDir = run {
+    val parent = rootProject.projectDir.parentFile
+    parent?.parentFile?.takeIf { File(it, "apps").isDirectory } ?: rootProject.projectDir
+}
+val defaultPatchedGo = File(repoRootDir, "go-patched")
+val resolvedGoToolchain: String? =
+    explicitPatchedGo ?: defaultPatchedGo.takeIf { File(it, "bin/go").isFile }?.absolutePath
+
+// Guard script single-sources the pre-compile validation and the post-build
+// symbol verification so build checks and their fixture tests agree.
+val checkScript = file("go/check-native-build.sh")
+
+private fun runGuard(command: List<String>, label: String) {
+    val proc = ProcessBuilder(command)
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val output = StringBuilder()
+    proc.inputStream.bufferedReader().use { reader ->
+        var line: String?
+        while (reader.readLine().also { line = it } != null) {
+            output.appendLine(line)
+        }
+    }
+    val code = proc.waitFor()
+    if (code != 0) {
+        throw GradleException("native Tailscale guard failed: $label\n${output.toString().trimEnd()}")
+    }
+}
+
+// Fails BEFORE native compilation unless a valid patched Go toolchain is
+// available. Always runs (no declared outputs), so it can never be skipped.
+val validateTailscaleToolchain by tasks.registering {
+    group = "build"
+    description = "Fails the build unless a patched Go toolchain (CL 507415) is available for tsnet."
+    outputs.upToDateWhen { false }
+    doLast {
+        runGuard(
+            listOf(checkScript.absolutePath, "validate", "--root", resolvedGoToolchain ?: defaultPatchedGo.absolutePath),
+            "a patched Go toolchain is required (see the task output for reproduction steps)",
+        )
+    }
+}
 
 val goBind by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the Tailscale embedded AAR from Go via gomobile."
+    dependsOn(validateTailscaleToolchain)
     workingDir = file("go")
     commandLine("bash", "build-android.sh")
     inputs.dir(layout.projectDirectory.dir("go"))
-    inputs.property("goToolchainRoot", resolvedGoToolchain.ifBlank { "default" })
+    inputs.property("goToolchainRoot", resolvedGoToolchain ?: "NONE")
     outputs.file(goAar)
-    resolvedGoToolchain.takeIf { it.isNotBlank() }?.let { root ->
+    doFirst {
+        val root = resolvedGoToolchain
+            ?: throw GradleException("patched Go toolchain missing; validateTailscaleToolchain should have failed first")
         environment("PATCHED_GOROOT", root)
     }
 }
@@ -101,8 +151,41 @@ android {
     }
 }
 
+// Verifies that the generated native libraries actually contain the Android
+// netlink fallback (net.interfaceTableAndroid). Always runs (no declared
+// outputs): even an up-to-date AAR is re-verified, so a stale or unpatched
+// native library can never be silently reused in an APK. Wired into preBuild
+// and thus into every assemble/test/lint task of this module.
+val verifyTailscaleNetlinkFallback by tasks.registering {
+    group = "build"
+    description = "Fails unless libgojni.so contains the Android netlink fallback symbol."
+    dependsOn(extractGoAar)
+    dependsOn(validateTailscaleToolchain)
+    outputs.upToDateWhen { false }
+    doLast {
+        val goBin = File(
+            resolvedGoToolchain
+                ?: throw GradleException("patched Go toolchain missing; validateTailscaleToolchain should have failed first"),
+            "bin/go",
+        ).absolutePath
+        val exploded = explodedDir.get().asFile
+        val libs = listOf(
+            File(exploded, "jni/arm64-v8a/libgojni.so"),
+            File(exploded, "jni/x86_64/libgojni.so"),
+        )
+        for (lib in libs) {
+            check(lib.isFile) { "expected native library missing: ${lib.absolutePath}" }
+            runGuard(
+                listOf(checkScript.absolutePath, "verify", "--go", goBin, "--so", lib.absolutePath),
+                "native library verification failed (see the task output)",
+            )
+        }
+    }
+}
+
 tasks.named("preBuild") {
     dependsOn(extractGoAar)
+    dependsOn(verifyTailscaleNetlinkFallback)
 }
 
 dependencies {

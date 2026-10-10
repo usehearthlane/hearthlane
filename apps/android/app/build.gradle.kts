@@ -4,6 +4,33 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+import java.util.Properties
+
+// Permanent UAT-only signing identity (org.hearthlane.uat). The keystore and
+// its properties are stored in the private repository (apps/android/signing/)
+// so every environment builds UAT with the same certificate. It is UAT-only:
+// never used for PROD, and UAT never falls back to debug.keystore. A missing
+// or invalid keystore fails the build explicitly; it is never regenerated.
+val uatSigningProps = Properties().apply {
+    val f = rootProject.file("signing/uat-signing.properties")
+    check(f.isFile) {
+        "UAT signing properties missing: apps/android/signing/uat-signing.properties " +
+            "(required for UAT builds; there is no fallback to debug.keystore)."
+    }
+    f.inputStream().use { load(it) }
+}
+val uatKeystoreFile = rootProject.file("signing/hearthlane-uat.keystore")
+val uatStorePassword = uatSigningProps.getProperty("uat.storePassword")
+val uatKeyAlias = uatSigningProps.getProperty("uat.keyAlias")
+val uatKeyPassword = uatSigningProps.getProperty("uat.keyPassword")
+require(!uatStorePassword.isNullOrBlank() && !uatKeyAlias.isNullOrBlank() && !uatKeyPassword.isNullOrBlank()) {
+    "UAT signing properties are incomplete in apps/android/signing/uat-signing.properties"
+}
+require(uatKeystoreFile.isFile) {
+    "UAT keystore not found: apps/android/signing/hearthlane-uat.keystore. " +
+        "It is mandatory for UAT builds; there is no fallback to debug.keystore."
+}
+
 // Hearthlane environment base domain for the transparent connection strategy.
 // The Frigate and Relay endpoints are derived from it (frigate.hearthlane.* and
 // relay.hearthlane.*) behind the Nginx Proxy Manager border. Overridable at
@@ -77,6 +104,16 @@ android {
             keyAlias = alias
             keyPassword = keyPwd
         }
+
+        // Permanent UAT signing (see the constants at the top of this file).
+        // UAT debug AND release variants are signed with this identity; the
+        // certificate is verified post-build by verifyUatSigning.
+        create("uat") {
+            storeFile = uatKeystoreFile
+            storePassword = uatStorePassword
+            keyAlias = uatKeyAlias
+            keyPassword = uatKeyPassword
+        }
     }
 
     buildTypes {
@@ -110,6 +147,67 @@ android {
     }
 }
 
+// All UAT variants (debug and release) are signed with the permanent UAT
+// identity, regardless of build type. PROD keeps its own signing unchanged.
+androidComponents {
+    onVariants(selector().withFlavor("environment", "uat")) { variant ->
+        variant.signingConfig.setConfig(android.signingConfigs.getByName("uat"))
+    }
+}
+
+// Post-build signing verification: every :app:assembleUatDebug run must
+// produce an APK signed with the permanent UAT certificate, and the keystore
+// must be readable — an invalid keystore fails the build.
+val verifyUatSigning by tasks.registering {
+    group = "verification"
+    description = "Fails unless UAT debug APKs are signed with the permanent UAT keystore."
+    doLast {
+        val apk = layout.buildDirectory.file("outputs/apk/uat/debug/app-uat-debug.apk").get().asFile
+        check(apk.isFile) { "UAT APK not found: $apk (build :app:assembleUatDebug first)" }
+
+        fun run(vararg cmd: String): String {
+            val p = ProcessBuilder(*cmd).start()
+            val out = p.inputStream.bufferedReader().readText()
+            val code = p.waitFor()
+            check(code == 0) { "command failed (${cmd[0]}): ${out.takeLast(500)}" }
+            return out
+        }
+
+        val buildTools = File(System.getenv("ANDROID_HOME") ?: "/opt/android-sdk", "build-tools")
+            .listFiles()
+            ?.filter { it.isDirectory && it.name.firstOrNull()?.isDigit() == true }
+            ?.maxByOrNull { it.name }
+            ?: error("Android build-tools not found")
+        val apksigner = buildTools.resolve("apksigner").absolutePath
+
+        val apkCerts = run(apksigner, "verify", "--print-certs", apk.absolutePath)
+        val apkSha = apkCerts.lines().firstOrNull { it.contains("SHA-256 digest") }
+            ?.substringAfter("digest:")?.trim()?.lowercase()
+            ?: error("could not read UAT APK certificate")
+        val keystoreCerts = run(
+            "keytool",
+            "-list", "-v",
+            "-keystore", uatKeystoreFile.absolutePath,
+            "-storepass", uatStorePassword,
+            "-alias", uatKeyAlias,
+        )
+        val ksSha = keystoreCerts.lines().firstOrNull { it.trimStart().startsWith("SHA256:") }
+            ?.trim()?.removePrefix("SHA256:")?.trim()?.replace(":", "")?.lowercase()
+            ?: error("could not read UAT keystore certificate")
+
+        check(apkSha == ksSha) {
+            "UAT APK is NOT signed with the permanent UAT keystore (apk=$apkSha, uat-keystore=$ksSha)"
+        }
+        logger.lifecycle("UAT APK verified signed with permanent UAT keystore ($apkSha)")
+    }
+}
+
+tasks.configureEach {
+    if (name == "assembleUatDebug") {
+        finalizedBy(verifyUatSigning)
+    }
+}
+
 // Release tasks validate signing credentials early so the failure is explicit
 // and close to the command that triggered it. Debug builds are unaffected when
 // the release properties are absent. With product flavors the release tasks are
@@ -120,7 +218,13 @@ tasks.configureEach {
         name.contains("Release") &&
             (name.startsWith("assemble") || name.startsWith("bundle") ||
                 name.startsWith("package") || name.startsWith("sign"))
-    if (isReleasePackaging) {
+    // UAT release tasks are signed with the permanent UAT keystore (above),
+    // so they must NOT require the PROD release signing properties.
+    val isUatRelease =
+        name.contains("UatRelease") &&
+            (name.startsWith("assemble") || name.startsWith("bundle") ||
+                name.startsWith("package") || name.startsWith("sign"))
+    if (isReleasePackaging && !isUatRelease) {
         doFirst {
             val cfg = android.signingConfigs.getByName("release")
             require(cfg.storeFile != null && cfg.storeFile!!.exists()) {

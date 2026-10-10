@@ -318,21 +318,57 @@ backup and device transfer. Preserve it.
 
 On Android 11+ (SDK 30), `net.Interfaces()` via netlink is denied for
 `untrusted_app`, so `tsnet.Start()` fails with
-`netlinkrib: permission denied`. As of Go 1.26.5 there is no upstream fix. An
-isolated, experimental patched Go toolchain (upstream CL 507415, ioctl
-fallback) is required for physical-device validation:
+`netlinkrib: permission denied` and the embedded node can never reach
+Tailscale. As of Go 1.26.5 there is no upstream fix. The Android native build
+therefore **requires** an isolated patched Go toolchain built from the official
+Go 1.26.5 source with the upstream Android netlink fallback (CL 507415,
+ioctl-based `interfaceTableAndroid`).
+
+The patch is at
+`apps/android/native/tailscale/go/patches/cl507415-android-netlink.patch`. The
+patched toolchain lives at `<repo>/go-patched/` (git-ignored) or is passed
+explicitly:
 
 ```text
-# Build the patched toolchain (see git history / patch file in native/tailscale)
-./gradlew -PgoToolchainRoot=/workspace/go-patched :app:assembleDebug
-# or the standalone AAR:
+# Build with the patched toolchain (default location <repo>/go-patched)
+./gradlew :app:assembleUatDebug
+# or point at a toolchain elsewhere:
+./gradlew -PgoToolchainRoot=/workspace/go-patched :app:assembleUatDebug
+# or the standalone AAR build:
 PATCHED_GOROOT=/workspace/go-patched ./native/tailscale/go/build-android.sh
 ```
 
-The patch lives at
-`apps/android/native/tailscale/go/patches/cl507415-android-netlink.patch`; the
-patched toolchain is git-ignored (`go-patched/`) and never used implicitly by
-the normal build. The normal build does not use the patch.
+The build **fails fast** when no valid patched toolchain is available
+(`:native:tailscale:validateTailscaleToolchain`): it never silently falls back
+to the stock Go toolchain, which would produce a device-broken APK. Every build
+also re-verifies the generated native library
+(`:native:tailscale:verifyTailscaleNetlinkFallback`): `libgojni.so` must contain
+`net.interfaceTableAndroid`, so an unpatched or stale native AAR can never be
+packaged. As a consequence, `./gradlew test`, `lint`, `:app:assembleDebug` and
+`:app:assembleUatDebug` all require the patched toolchain in the development
+environment.
+
+Reproducing the patched toolchain (from the official Go 1.26.5 source) is
+automated by `apps/android/native/tailscale/go/bootstrap-patched-go.sh` —
+idempotent (reuses a verified install), integrity-checked (pinned SHA-256 of
+the official source tarball, or the Go module cache copy), and atomic (a fully
+built, validated toolchain is moved into place). Gradle never downloads it:
+
+```text
+apps/android/native/tailscale/go/bootstrap-patched-go.sh
+```
+
+Manual equivalent (for reference):
+
+```text
+cp -a "$(go env GOMODCACHE)/golang.org/toolchain@v0.0.1-go1.26.5.linux-amd64" \
+      /workspace/go-patched
+chmod -R u+w /workspace/go-patched
+cd /workspace/go-patched
+patch -p1 < apps/android/native/tailscale/go/patches/cl507415-android-netlink.patch
+cd src
+GOROOT_BOOTSTRAP=/usr/local/go ./make.bash
+```
 
 ## Configuration
 
@@ -381,7 +417,10 @@ Android (from `apps/android/`):
 `test` runs unit tests for all variants; `lint` runs on the default variant.
 `:app:assembleDebug` assembles all Debug variants; `:app:assembleProdDebug` and
 `:app:assembleUatDebug` build a single flavor. Release builds require the signing
-properties described in [Release procedures](#release-procedures).
+properties described in [Release procedures](#release-procedures). Every native
+build (and therefore `test`, `lint` and both assemble tasks) requires the
+patched Go toolchain described in
+[Tailscale networking](#tailscale-networking).
 
 Relay (from `services/relay/`):
 
@@ -403,9 +442,25 @@ Android keeps two fully independent flavors:
 | `prod` | `org.hearthlane` | production app (do not modify without authorization) |
 | `uat` | `org.hearthlane.uat` | `app/build/outputs/apk/uat/debug/app-uat-debug.apk` |
 
+### Permanent UAT signing
+
+UAT has a dedicated, permanent signing identity stored in the private
+repository (never used for PROD):
+
+- Keystore: `apps/android/signing/hearthlane-uat.keystore` (PKCS12, RSA 3072,
+  ~100-year validity), credentials in `apps/android/signing/uat-signing.properties`.
+- Every UAT variant (debug and release) is signed with this identity; there is
+  **no fallback to `debug.keystore`**. A missing or invalid keystore fails the
+  build, and it is never regenerated automatically.
+- `:app:verifyUatSigning` runs after every `:app:assembleUatDebug` and fails the
+  build unless the produced APK matches the permanent certificate.
+- A fresh clone builds UAT unchanged (the keystore is part of the repository).
+
 The UAT sandbox is **not disposable**. It can hold the persistent tsnet node
 identity (`files/tailscale/tailscaled.state`), settings, preferences, and
-validation state. Never uninstall UAT preemptively.
+validation state. Never uninstall UAT preemptively — except as part of an
+explicitly authorized signing migration performed with a verified backup (see
+below).
 
 Safe installation flow (in-place update first):
 
@@ -430,6 +485,35 @@ Safe installation flow (in-place update first):
 6. After an install or update, regrant runtime location permissions if the
    platform reset them, then verify location publishing (the device refreshes on
    the map and publishes without ordering errors).
+
+### Signing-key change migration (UAT only)
+
+Switching the UAT signing identity requires a signed-out replacement (Android
+rejects an in-place update across certificates). Perform it only with explicit
+authorization and a **verified** backup:
+
+1. Build and validate the new UAT APK (certificate, application ID, signing
+   verified by `verifyUatSigning`).
+2. Back up the app sandbox with the proven debuggable-app method:
+   `adb exec-out run-as org.hearthlane.uat tar -cf - .` (exclude `cache`,
+   `code_cache`, and `files/tailscale/logs`), stored outside the sandbox;
+   record SHA-256 of the tarball and of critical files
+   (`files/datastore/*`, `shared_prefs/*`, `files/tailscale/tailscaled.state`).
+   Verify the tarball and confirm the restore command is feasible before
+   touching the install.
+3. Stop the app, uninstall UAT (authorized), install the new APK, and **before
+   first launch** restore the tarball (push to `/data/local/tmp`, pipe through
+   `run-as ... tar -xf -`). Verify restored file hashes.
+4. Re-grant runtime permissions (a reinstall resets them — check foreground AND
+   background location separately), then launch.
+5. Keep the backup and the previous APK/certificate as a rollback path.
+
+Notes:
+- `tailscaled.state` holds the tsnet enrollment; a sandbox that never enrolled
+  contains none. Preserve it when present; if absent, the node will require an
+  interactive enrollment after migration (no identity is lost).
+- The restore never runs without a prior feasibility check, and never as a
+  blind/unverified write.
 
 ## Production safety
 
@@ -474,11 +558,13 @@ the Internet.
   (UAT); app name `Hearthlane` / `Hearthlane UAT`.
 - **Versioning**: `versionCode` is a strictly increasing positive integer;
   `versionName` follows semantic versioning.
-- **Signing**: credentials are read from Gradle properties or environment
+- **Signing**: PROD uses credentials read from Gradle properties or environment
   variables (`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
-  `RELEASE_KEY_PASSWORD`); no keystore or secret is committed. Google Play App
-  Signing uses the local key as the upload key. Missing credentials fail release
-  tasks with an explicit message.
+  `RELEASE_KEY_PASSWORD`); no PROD keystore or secret is committed. Google Play
+  App Signing uses the local key as the upload key. UAT uses its own permanent
+  in-repo keystore (see [UAT deployment](#uat-deployment)) and never the PROD
+  key. Missing credentials fail the matching release tasks with an explicit
+  message.
 - **Build**: release tasks are per variant. `./gradlew :app:bundleRelease` builds
   the AAB for all release variants; `:app:bundleProdRelease` and
   `:app:bundleUatRelease` build a single flavor. `./gradlew

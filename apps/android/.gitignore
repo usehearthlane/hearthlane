@@ -26,6 +26,11 @@ go-patched/
 .vault_pass/
 *.jks
 *.keystore
+# EXCEPTION: the permanent UAT-only signing identity is intentionally tracked in
+# the private repository (UAT builds depend on it). Scoped to UAT; never used for
+# PROD. Committing it requires separate, explicit authorization.
+!signing/hearthlane-uat.keystore
+!signing/uat-signing.properties
 
 # Device log captures (may contain private IPs/hostnames)
 crash.txt

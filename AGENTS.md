@@ -82,16 +82,32 @@ instructions. Do not duplicate prose between them.
 - Preserve the transparent LOCAL -> Tailscale behavior.
 - **Tailscale identity preservation**: the UAT sandbox is not disposable. It may
   contain the persistent tsnet node identity (`files/tailscale/tailscaled.state`),
-  settings, and validation state. Never uninstall UAT preemptively.
+  settings, and validation state. Never uninstall UAT preemptively; a migration
+  (signing-key change) is allowed only with explicit approval and a verified
+  backup/restore (see README.md, UAT deployment).
+- **Permanent UAT signing**: UAT is signed with `apps/android/signing/
+  hearthlane-uat.keystore` (+ `uat-signing.properties`), tracked in the private
+  repository and never used for PROD. There is no fallback to `debug.keystore`;
+  `:app:verifyUatSigning` runs after every UAT build and the build fails if the
+  APK certificate differs. Never regenerate the keystore.
 - **Installation flow**: build the requested APK, verify the device, inspect the
   installed package, attempt an in-place update, and only use
   backup -> uninstall -> reinstall -> restore when a signing-key incompatibility
   requires it. Android installation/migration on physical devices requires
-  explicit approval.
+  explicit approval, as does a data backup (debuggable-app method:
+  `run-as` + `tar`) and permission re-grant after restore.
 - Never install or uninstall Android applications unilaterally.
 - Keep the privacy-safe Diagnostics contract (counts, timestamps, enums only).
 - The embedded Tailscale state must remain excluded from cloud backup and device
   transfer.
+- Device builds require the patched Go toolchain (CL 507415 netlink fallback) in
+  `<repo>/go-patched` or via `-PgoToolchainRoot`; provision it explicitly with
+  `apps/android/native/tailscale/go/bootstrap-patched-go.sh` — Gradle never
+  downloads it. The build fails fast without it
+  (`:native:tailscale:validateTailscaleToolchain`) and re-verifies that
+  `libgojni.so` contains `net.interfaceTableAndroid` on every build
+  (`:native:tailscale:verifyTailscaleNetlinkFallback`); never ship an unpatched
+  native AAR and never silently fall back to the stock Go toolchain.
 
 ## 7. Relay rules
 
