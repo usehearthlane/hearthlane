@@ -16,20 +16,24 @@ internal object LocationPolicy {
     /** Worst accuracy ever published as a position. */
     const val MAX_ACCURACY_PUBLISH_METERS = 300f
 
-    /** Movement threshold in the background. */
-    const val DISTANCE_THRESHOLD_METERS = 100.0
+    /**
+     * Base movement threshold: a fix must be at least this far from the last
+     * successfully published position before movement is believed. The
+     * accuracy-adaptive expansion in [effectiveMovementThresholdMeters] can
+     * only raise it. Shared by every publisher mode.
+     */
+    const val BASE_MOVEMENT_THRESHOLD_METERS = 50.0
 
-    /** Movement threshold while the local map is open. */
-    const val MAP_ACTIVE_DISTANCE_THRESHOLD_METERS = 50.0
-
-    /** Minimum gap between material accuracy-upgrade publishes. */
-    const val MIN_PUBLISH_INTERVAL_MS = 30_000L
+    /** Minimum gap between position publishes (a rate limit, never a timer). */
+    const val MIN_PUBLISH_INTERVAL_SECONDS = 2
+    const val MIN_PUBLISH_INTERVAL_MS = MIN_PUBLISH_INTERVAL_SECONDS * 1_000L
 
     /** Absolute accuracy bound for a material improvement. */
     const val MATERIAL_ACCURACY_METERS = 50f
 
     /** Presence cadence (best-effort device seen). */
-    const val PRESENCE_INTERVAL_MS = 15 * 60_000L
+    const val PRESENCE_INTERVAL_MINUTES = 15
+    const val PRESENCE_INTERVAL_MS = PRESENCE_INTERVAL_MINUTES * 60_000L
 
     /** Presence is redundant within this window after any network success. */
     const val PRESENCE_ELIGIBLE_AGE_MS = 5 * 60_000L
@@ -63,19 +67,24 @@ internal object LocationPolicy {
             candidateAccuracyMeters < publishedAccuracyMeters / 2f
 
     /**
-     * Movement required for a publish (or a pending replacement): the
-     * configured threshold expanded by BOTH accuracies, so two error circles
-     * must no longer overlap before movement is believed.
+     * Accuracy-adaptive movement threshold: `max(BASE_MOVEMENT_THRESHOLD_METERS,
+     * 2 * max(previousAccuracy, currentAccuracy))`. The worst of the two error
+     * circles must no longer overlap (diameter) before movement is believed.
+     *
+     * Poor accuracy alone is never evidence of movement — it widens the gap a
+     * fix must cover — and a missing/invalid accuracy never narrows the base
+     * threshold. This is an initial heuristic, not a statistical detector.
      */
-    fun requiredDistanceMeters(
-        candidateAccuracyMeters: Float?,
-        publishedAccuracyMeters: Float?,
-        distanceThresholdMeters: Double,
-    ): Double = maxOf(
-        distanceThresholdMeters,
-        usableOrZero(candidateAccuracyMeters),
-        usableOrZero(publishedAccuracyMeters),
-    )
+    fun effectiveMovementThresholdMeters(
+        previousAccuracyMeters: Float?,
+        currentAccuracyMeters: Float?,
+    ): Double {
+        val worst = maxOf(
+            usableOrZero(previousAccuracyMeters),
+            usableOrZero(currentAccuracyMeters),
+        )
+        return maxOf(BASE_MOVEMENT_THRESHOLD_METERS, 2.0 * worst)
+    }
 
     /**
      * Backoff delay for the [attempt]-th consecutive failure: 60 s, 2 min,

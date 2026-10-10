@@ -67,6 +67,8 @@ object DiagnosticsReport {
             appendLine("Publisher mode: ${location.publisherMode}")
             appendLine("Minimum publish interval: ${location.minPublishIntervalLabel}")
             appendLine("Movement threshold: ${location.movementThresholdLabel}")
+            appendLine("Last effective movement threshold: ${location.lastEffectiveThreshold ?: "n/a"}")
+            appendLine("Last assessed distance from published position: ${location.lastPublishDistance ?: "n/a"}")
             appendLine("Presence interval: ${location.presenceIntervalLabel}")
             appendLine("Acquisition providers: ${location.acquisitionProviders}")
             appendLine("Acquisition active: ${location.acquisitionActive}")

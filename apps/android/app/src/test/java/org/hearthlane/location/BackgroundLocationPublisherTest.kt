@@ -114,10 +114,10 @@ class BackgroundLocationPublisherTest {
     }
 
     @Test
-    fun `listener movement triggers movement publishes at the healthy cadence`() = runTest {
+    fun `listener movement triggers movement publishes at the two second cadence`() = runTest {
         val relay = FakeRelayClient()
         val clock = Clock()
-        val pub = publisher(relay, clock = clock)
+        val pub = publisher(relay, clock = clock, tickIntervalMs = 2_000L)
 
         pub.start()
         runCurrent()
@@ -125,18 +125,24 @@ class BackgroundLocationPublisherTest {
         runCurrent()
         assertEquals(1, pub.state.value.publishCount)
 
-        // Movement 30 s after the success is allowed (healthy 30 s cadence).
-        clock.ms = 30_000L
-        pub.submitFix(sample(2.0, 200L).sample!!)
+        // Movement ~56 m at t=2 s is allowed once the 2 s rate limit passed.
+        clock.ms = 2_000L
+        pub.submitFix(sample(1.0005, 200L).sample!!)
         runCurrent()
         assertEquals(2, pub.state.value.publishCount)
-        assertEquals(2.0, relay.getLocation("d1")!!.latitude, 0.0)
+        assertEquals(1.0005, relay.getLocation("d1")!!.latitude, 0.0)
 
-        // Movement 10 s later is throttled by MIN_PUBLISH_INTERVAL.
-        clock.ms = 40_000L
-        pub.submitFix(sample(3.0, 300L).sample!!)
+        // Movement 500 ms later is throttled by MIN_PUBLISH_INTERVAL.
+        clock.ms = 2_500L
+        pub.submitFix(sample(1.001, 300L).sample!!)
         runCurrent()
-        assertEquals("throttled within 30 s of the last success", 2, pub.state.value.publishCount)
+        assertEquals("throttled within 2 s of the last success", 2, pub.state.value.publishCount)
+
+        // The next tick crosses the 2 s window and retries the pending fix.
+        tick(clock, 4_000L)
+        assertEquals(3, pub.state.value.publishCount)
+        assertEquals("the pending movement fix was published by the tick", 1.001, relay.getLocation("d1")!!.latitude, 0.0)
+        pub.stop()
     }
 
     @Test

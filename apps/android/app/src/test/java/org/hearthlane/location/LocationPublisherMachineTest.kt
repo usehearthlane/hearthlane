@@ -164,11 +164,12 @@ class LocationPublisherMachineTest {
         val state = MachineState(lastPublished = published())
         val transition = machine.step(
             state,
-            MachineCommand.Fix(fix(latitude = 1.0007, recordedAt = 2L)),
+            MachineCommand.Fix(fix(latitude = 1.0003, recordedAt = 2L)),
             nowMs = 60_000L,
         )
         assertSkips(transition, PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD)
-        assertEquals(77.9, transition.decision!!.distanceMeters!!, 1.0)
+        assertEquals(33.4, transition.decision!!.distanceMeters!!, 1.0)
+        assertEquals(50.0, transition.decision!!.effectiveThresholdMeters!!, 0.0)
     }
 
     @Test
@@ -185,20 +186,23 @@ class LocationPublisherMachineTest {
     @Test
     fun `candidate accuracy expands the movement threshold`() {
         val state = MachineState(lastPublished = published(accuracy = 10f))
-        // 150 m moved but the candidate claims 200 m accuracy.
+        // 150 m moved but the candidate claims 200 m accuracy: the effective
+        // threshold is 2 * 200 = 400 m.
         val transition = machine.step(
             state,
             MachineCommand.Fix(fix(latitude = 1.00135, accuracy = 200f, recordedAt = 2L)),
             nowMs = 60_000L,
         )
         assertSkips(transition, PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD)
+        assertEquals(400.0, transition.decision!!.effectiveThresholdMeters!!, 0.0)
     }
 
     @Test
     fun `published accuracy expands the movement threshold`() {
         val state = MachineState(lastPublished = published(accuracy = 200f))
-        // 150 m moved with a 150 m candidate: the PUBLISHED error circle still
-        // overlaps and the candidate is better but not a material improvement.
+        // 150 m moved with a 150 m candidate: the effective threshold is
+        // 2 * 200 = 400 m, so the PUBLISHED error circle still overlaps and
+        // the candidate is better but not a material improvement.
         val transition = machine.step(
             state,
             MachineCommand.Fix(fix(latitude = 1.00135, accuracy = 150f, recordedAt = 2L)),
@@ -206,9 +210,10 @@ class LocationPublisherMachineTest {
         )
         assertSkips(transition, PublishDecisionReason.NON_MATERIAL_ACCURACY_UPGRADE)
 
+        // 500 m moved clears the 400 m effective threshold and publishes.
         val beyond = machine.step(
             state,
-            MachineCommand.Fix(fix(latitude = 1.00225, accuracy = 150f, recordedAt = 2L)),
+            MachineCommand.Fix(fix(latitude = 1.0045, accuracy = 150f, recordedAt = 2L)),
             nowMs = 60_000L,
         )
         assertPublishesPosition(beyond, PublishDecisionReason.MOVEMENT)
@@ -217,23 +222,26 @@ class LocationPublisherMachineTest {
     @Test
     fun `movement equal to the threshold does not publish`() {
         val state = MachineState(lastPublished = published())
-        // Exactly 100 m: requiredDistance is 100 and the rule is strict `>`.
+        // Exactly 50 m: the effective threshold is 50 (base) and the rule is
+        // strict `>`.
         val transition = machine.step(
             state,
-            MachineCommand.Fix(fix(latitude = 1.000898, recordedAt = 2L)),
+            MachineCommand.Fix(fix(latitude = 1.000449, recordedAt = 2L)),
             nowMs = 60_000L,
         )
         assertSkips(transition, PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD)
     }
 
     @Test
-    fun `map active mode lowers the movement threshold`() {
+    fun `every mode shares the base movement threshold`() {
+        // The accuracy-adaptive base of 50 m applies in every mode: the map
+        // active mode no longer owns a separate, lower threshold.
         val background = machine.step(
             MachineState(mode = PublisherMode.BACKGROUND, lastPublished = published()),
             MachineCommand.Fix(fix(latitude = 1.0007, recordedAt = 2L)),
             nowMs = 60_000L,
         )
-        assertSkips(background, PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD)
+        assertPublishesPosition(background, PublishDecisionReason.MOVEMENT)
 
         val mapActive = machine.step(
             MachineState(mode = PublisherMode.MAP_ACTIVE, lastPublished = published()),
@@ -283,7 +291,7 @@ class LocationPublisherMachineTest {
     @Test
     fun `material improvement inside the minimum publish interval does not publish`() {
         val state = MachineState(
-            lastPublished = published(accuracy = 200f, publishedAtMs = 50_000L),
+            lastPublished = published(accuracy = 200f, publishedAtMs = 59_000L),
             lastNetworkAttemptAtMs = 0L,
         )
         val transition = machine.step(
@@ -547,22 +555,38 @@ class LocationPublisherMachineTest {
     }
 
     @Test
-    fun `healthy cadence allows a movement publish thirty seconds after success`() {
+    fun `healthy cadence allows a movement publish two seconds after success`() {
         val base = MachineState(lastPublished = published(publishedAtMs = 0L))
 
         val before = machine.step(
             base,
             MachineCommand.Fix(fix(latitude = 1.002, recordedAt = 2L)),
-            nowMs = 29_999L,
+            nowMs = 1_999L,
         )
         assertSkips(before, PublishDecisionReason.MIN_INTERVAL)
 
         val atInterval = machine.step(
             base,
             MachineCommand.Fix(fix(latitude = 1.002, recordedAt = 2L)),
-            nowMs = 30_000L,
+            nowMs = 2_000L,
         )
         assertPublishesPosition(atInterval, PublishDecisionReason.MOVEMENT)
+    }
+
+    @Test
+    fun `a movement fix held by the rate limit publishes on the next tick`() {
+        // A valid movement fix arriving inside the 2 s window is not dropped:
+        // the next Timed tick after the rate limit elapses publishes it.
+        val base = MachineState(lastPublished = published(publishedAtMs = 0L, recordedAt = 1L))
+        val blocked = machine.step(
+            base,
+            MachineCommand.Fix(fix(latitude = 1.002, recordedAt = 2L)),
+            nowMs = 1_000L,
+        )
+        assertSkips(blocked, PublishDecisionReason.MIN_INTERVAL)
+
+        val ticked = machine.step(blocked.state, MachineCommand.Tick, nowMs = 2_000L)
+        assertPublishesPosition(ticked, PublishDecisionReason.MOVEMENT)
     }
 
     @Test

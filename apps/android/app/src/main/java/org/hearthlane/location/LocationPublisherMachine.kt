@@ -119,6 +119,10 @@ internal data class MachineState(
     val publishCount: Int = 0,
     val presenceCount: Int = 0,
     val lastDecision: PublishDecisionReason? = null,
+    /** Displacement of the last assessed fix from the published baseline. */
+    val lastPublishDistanceMeters: Double? = null,
+    /** Adaptive threshold used by the last movement assessment. */
+    val lastEffectiveThresholdMeters: Double? = null,
     val lastPresenceDecision: PublishDecisionReason? = null,
     val lastFixDecision: FixDecisionReason? = null,
     val lastPendingDecision: FixDecisionReason? = null,
@@ -163,6 +167,7 @@ internal data class PublishDecision(
     val shouldPublish: Boolean,
     val reason: PublishDecisionReason,
     val distanceMeters: Double? = null,
+    val effectiveThresholdMeters: Double? = null,
     val sinceLastAttemptMs: Long? = null,
     val sinceLastSuccessMs: Long? = null,
 )
@@ -419,10 +424,9 @@ internal class LocationPublisherMachine(
             return FixAssessment.accepted(FixDecisionReason.ACCEPTED_BETTER_ACCURACY)
         }
         val distance = distanceMeters(fix, pending.fix)
-        val required = LocationPolicy.requiredDistanceMeters(
-            fix.accuracyMeters,
+        val required = LocationPolicy.effectiveMovementThresholdMeters(
             pending.fix.accuracyMeters,
-            thresholdForMode(state.mode),
+            fix.accuracyMeters,
         )
         if (distance > required) {
             return FixAssessment.accepted(FixDecisionReason.ACCEPTED_MOVEMENT)
@@ -440,9 +444,10 @@ internal class LocationPublisherMachine(
      *   anticipate the exponential backoff but never cause a network attempt
      *   before the floor has passed.
      *
-     * Healthy-state gate: position publishes are throttled by
-     * MIN_PUBLISH_INTERVAL_MS (30 s) measured from the last SUCCESSFUL
-     * position publish. The floor never throttles a healthy pipeline.
+     * Healthy-state gate: position publishes are rate-limited by
+     * MIN_PUBLISH_INTERVAL_MS (2 s) measured from the last SUCCESSFUL position
+     * publish. The floor never throttles a healthy pipeline, and the interval
+     * is a rate limit, never a periodic publish timer.
      */
     private fun assessPublish(state: MachineState, nowMs: Long): PublishDecision {
         val pending = state.pending ?: return PublishDecision(false, PublishDecisionReason.NO_PENDING)
@@ -516,16 +521,16 @@ internal class LocationPublisherMachine(
             )
         }
         val distance = distanceMeters(pending.fix, published.toFix())
-        val required = LocationPolicy.requiredDistanceMeters(
-            pending.fix.accuracyMeters,
+        val required = LocationPolicy.effectiveMovementThresholdMeters(
             published.accuracyMeters,
-            thresholdForMode(state.mode),
+            pending.fix.accuracyMeters,
         )
         if (distance > required) {
             return PublishDecision(
                 true,
                 PublishDecisionReason.MOVEMENT,
                 distanceMeters = distance,
+                effectiveThresholdMeters = required,
                 sinceLastAttemptMs = sinceAttempt,
                 sinceLastSuccessMs = sinceSuccess,
             )
@@ -535,6 +540,7 @@ internal class LocationPublisherMachine(
                 true,
                 PublishDecisionReason.MATERIAL_ACCURACY_UPGRADE,
                 distanceMeters = distance,
+                effectiveThresholdMeters = required,
                 sinceLastAttemptMs = sinceAttempt,
                 sinceLastSuccessMs = sinceSuccess,
             )
@@ -544,6 +550,7 @@ internal class LocationPublisherMachine(
                 false,
                 PublishDecisionReason.NON_MATERIAL_ACCURACY_UPGRADE,
                 distanceMeters = distance,
+                effectiveThresholdMeters = required,
                 sinceLastAttemptMs = sinceAttempt,
                 sinceLastSuccessMs = sinceSuccess,
             )
@@ -552,6 +559,7 @@ internal class LocationPublisherMachine(
             false,
             PublishDecisionReason.BELOW_MOVEMENT_THRESHOLD,
             distanceMeters = distance,
+            effectiveThresholdMeters = required,
             sinceLastAttemptMs = sinceAttempt,
             sinceLastSuccessMs = sinceSuccess,
         )
@@ -601,7 +609,11 @@ internal class LocationPublisherMachine(
         // NO_PENDING is "no data to decide on", not a decision about data:
         // it must never overwrite the last meaningful decision in Diagnostics.
         if (decision.reason == PublishDecisionReason.NO_PENDING) this
-        else copy(lastDecision = decision.reason)
+        else copy(
+            lastDecision = decision.reason,
+            lastPublishDistanceMeters = decision.distanceMeters ?: lastPublishDistanceMeters,
+            lastEffectiveThresholdMeters = decision.effectiveThresholdMeters ?: lastEffectiveThresholdMeters,
+        )
 
     private fun PublishedPosition.toFix(): PositionFix = PositionFix(
         latitude = latitude,
@@ -610,11 +622,6 @@ internal class LocationPublisherMachine(
         recordedAtEpochMs = recordedAtEpochMs,
         ageAtReadMs = 0L,
     )
-
-    private fun thresholdForMode(mode: PublisherMode): Double = when (mode) {
-        PublisherMode.BACKGROUND -> LocationPolicy.DISTANCE_THRESHOLD_METERS
-        PublisherMode.MAP_ACTIVE -> LocationPolicy.MAP_ACTIVE_DISTANCE_THRESHOLD_METERS
-    }
 
     private data class FixAssessment(val accepted: Boolean, val reason: FixDecisionReason) {
         companion object {

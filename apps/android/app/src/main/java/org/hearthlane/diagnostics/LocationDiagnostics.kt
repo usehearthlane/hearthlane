@@ -46,6 +46,8 @@ data class LocationDiagnosticsSnapshot(
     val lastFixAccuracy: String? = null,
     val lastFixAge: String? = null,
     val lastPublishDecision: String? = null,
+    val lastPublishDistance: String? = null,
+    val lastEffectiveThreshold: String? = null,
     val lastFixDecision: String? = null,
     val backoff: String = "none",
     val presenceCount: Int = 0,
@@ -113,7 +115,7 @@ fun buildLocationDiagnosticsSnapshot(
     acquisition: AcquisitionDiagnosticsMonitor.State = AcquisitionDiagnosticsMonitor.state.value,
     sse: SseDiagnosticsMonitor.State = SseDiagnosticsMonitor.state.value,
     minPublishIntervalMs: Long = LocationPolicy.MIN_PUBLISH_INTERVAL_MS,
-    distanceThresholdMeters: Double = LocationPolicy.DISTANCE_THRESHOLD_METERS,
+    distanceThresholdMeters: Double = LocationPolicy.BASE_MOVEMENT_THRESHOLD_METERS,
     presenceIntervalMs: Long = LocationPolicy.PRESENCE_INTERVAL_MS,
     nowElapsedRealtimeMs: Long = SystemClock.elapsedRealtime(),
 ): LocationDiagnosticsSnapshot = LocationDiagnosticsSnapshot(
@@ -146,6 +148,8 @@ fun buildLocationDiagnosticsSnapshot(
     lastFixAccuracy = fixAccuracyLabel(publishing.lastFixAccuracyMeters),
     lastFixAge = publishing.lastFixAgeMs?.let(::intervalLabel),
     lastPublishDecision = publishDecisionLabel(publishing.lastPublishDecision),
+    lastPublishDistance = publishing.lastPublishDistanceMeters?.let { metersLabel(it) },
+    lastEffectiveThreshold = publishing.lastEffectiveThresholdMeters?.let { metersLabel(it) },
     lastFixDecision = publishing.lastFixDecision,
     backoff = backoffLabel(publishing.backoffActive, publishing.backoffAttempt, publishing.backoffRemainingMs),
     presenceCount = publishing.presenceCount,
@@ -258,6 +262,9 @@ fun fixAccuracyLabel(accuracyMeters: Float?): String? = when {
     accuracyMeters.isNaN() || accuracyMeters < 0f -> "n/a"
     else -> "${Math.round(accuracyMeters)} m"
 }
+
+/** Distance/radius label for diagnostics ("120 m"), rounded to whole meters. */
+private fun metersLabel(meters: Double): String = "${Math.round(meters)} m"
 
 /**
  * Developer-oriented publish-decision label ("PUBLISH MOVEMENT"), or null when

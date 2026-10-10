@@ -74,11 +74,20 @@ internal class AcquisitionPolicy(
 ) {
 
     companion object {
-        /** NETWORK listener: delivery floor (request parameter, not a power claim). */
-        const val NETWORK_MIN_TIME_MS = 30_000L
+        /**
+         * NETWORK listener: delivery floor (request parameter, not a power
+         * claim). 2 s keeps the publishing policy effective for a moving
+         * vehicle (the 50 m base threshold is crossed in a few seconds) while
+         * remaining far cheaper than continuous GPS.
+         */
+        const val NETWORK_MIN_TIME_MS = 2_000L
 
-        /** NETWORK listener: distance gate. */
-        const val NETWORK_MIN_DISTANCE_METERS = 100.0
+        /**
+         * NETWORK listener: distance gate. Movement of only a few meters can
+         * trigger a callback; the publish machine filters GPS noise with the
+         * accuracy-adaptive threshold.
+         */
+        const val NETWORK_MIN_DISTANCE_METERS = 10.0
 
         /** Maximum wait for a one-shot GPS fix. */
         const val GPS_TIMEOUT_MS = 20_000L

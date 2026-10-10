@@ -235,11 +235,18 @@ graceful shutdown.
 **Publishing (Android).** A foreground service acquires fixes adaptively: a
 network listener plus one-shot GPS refinement triggered by real evidence
 (startup, separated accuracy circles, a fresh poor fix, or map activation),
-guarded by a cooldown and in-flight/startup limits. Movement, accuracy
-improvement, and a minimum interval decide whether a fix is published; a
-stationary device re-publishes the last position with the **same**
-`recordedAtEpochMs` (a presence heartbeat). Publication uses the LOCAL ->
-Tailscale transport.
+guarded by a cooldown and in-flight/startup limits. A position is published
+when a fresh, validated fix has moved past an **accuracy-adaptive movement
+threshold** — `max(50 m, 2 × max(previous, current accuracy))` — since the last
+successfully published position, and at least a **2 s minimum interval** (a
+rate limit, never a periodic timer) has passed since that publication. Poor
+accuracy alone is never interpreted as movement: it only widens the required
+distance. A stationary device re-publishes the last position with the **same**
+`recordedAtEpochMs` roughly every **15 minutes** (a presence heartbeat),
+deferred while a transport backoff is active. Publication uses the LOCAL ->
+Tailscale transport. Movement is measured from the last published position, never
+from transient callbacks, and a failed network request never advances that
+baseline.
 
 **Ordering (relay).** The relay enforces a strict per-device rule based on
 `recordedAtEpochMs`:

@@ -41,6 +41,8 @@ class LocationDiagnosticsTest {
         lastFixAccuracyMeters: Float? = null,
         lastFixAgeMs: Long? = null,
         lastPublishDecision: String? = null,
+        lastPublishDistanceMeters: Double? = null,
+        lastEffectiveThresholdMeters: Double? = null,
         lastFixDecision: String? = null,
         backoffActive: Boolean = false,
         backoffAttempt: Int = 0,
@@ -73,6 +75,8 @@ class LocationDiagnosticsTest {
             lastFixAccuracyMeters = lastFixAccuracyMeters,
             lastFixAgeMs = lastFixAgeMs,
             lastPublishDecision = lastPublishDecision,
+            lastPublishDistanceMeters = lastPublishDistanceMeters,
+            lastEffectiveThresholdMeters = lastEffectiveThresholdMeters,
             lastFixDecision = lastFixDecision,
             backoffActive = backoffActive,
             backoffAttempt = backoffAttempt,
@@ -89,8 +93,6 @@ class LocationDiagnosticsTest {
         deviceNickname = nickname,
         tsnet = tsnet,
         acquisition = acquisition,
-        minPublishIntervalMs = 30_000L,
-        distanceThresholdMeters = 100.0,
         presenceIntervalMs = 15 * 60_000L,
         nowElapsedRealtimeMs = nowElapsedRealtimeMs,
     )
@@ -172,9 +174,29 @@ class LocationDiagnosticsTest {
     fun `adaptive policy values are read from the real configured values`() {
         val result = snapshot()
 
-        assertEquals("30 sec", result.minPublishIntervalLabel)
-        assertEquals("100 m", result.movementThresholdLabel)
+        assertEquals("2 sec", result.minPublishIntervalLabel)
+        assertEquals("50 m", result.movementThresholdLabel)
         assertEquals("15 min", result.presenceIntervalLabel)
+    }
+
+    @Test
+    fun `movement assessment metrics are reported without coordinates`() {
+        val result = snapshot(
+            lastPublishDecision = PublishDecisionReason.MOVEMENT.name,
+            lastPublishDistanceMeters = 212.6,
+            lastEffectiveThresholdMeters = 50.0,
+        )
+
+        assertEquals("PUBLISH MOVEMENT", result.lastPublishDecision)
+        assertEquals("213 m", result.lastPublishDistance)
+        assertEquals("50 m", result.lastEffectiveThreshold)
+    }
+
+    @Test
+    fun `movement metrics stay null before any assessment`() {
+        val result = snapshot()
+        assertNull(result.lastPublishDistance)
+        assertNull(result.lastEffectiveThreshold)
     }
 
     @Test

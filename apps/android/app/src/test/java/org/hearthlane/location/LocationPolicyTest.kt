@@ -47,44 +47,57 @@ class LocationPolicyTest {
     }
 
     @Test
-    fun `movement threshold expands with the candidate accuracy`() {
+    fun `accuracy adaptive threshold doubles the worst accuracy`() {
         assertEquals(
-            200.0,
-            LocationPolicy.requiredDistanceMeters(200f, 10f, LocationPolicy.DISTANCE_THRESHOLD_METERS),
+            400.0,
+            LocationPolicy.effectiveMovementThresholdMeters(200f, 10f),
+            0.0,
+        )
+        assertEquals(
+            400.0,
+            LocationPolicy.effectiveMovementThresholdMeters(10f, 200f),
+            0.0,
+        )
+        assertEquals(
+            80.0,
+            LocationPolicy.effectiveMovementThresholdMeters(30f, 40f),
             0.0,
         )
     }
 
     @Test
-    fun `movement threshold expands with the published accuracy`() {
+    fun `accuracy adaptive threshold never falls below the base`() {
         assertEquals(
-            200.0,
-            LocationPolicy.requiredDistanceMeters(10f, 200f, LocationPolicy.DISTANCE_THRESHOLD_METERS),
+            LocationPolicy.BASE_MOVEMENT_THRESHOLD_METERS,
+            LocationPolicy.effectiveMovementThresholdMeters(10f, 10f),
+            0.0,
+        )
+        assertEquals(
+            LocationPolicy.BASE_MOVEMENT_THRESHOLD_METERS,
+            LocationPolicy.effectiveMovementThresholdMeters(10f, 24f),
             0.0,
         )
     }
 
     @Test
-    fun `movement threshold never falls below the configured threshold`() {
+    fun `unusable accuracies do not raise the adaptive threshold`() {
         assertEquals(
-            LocationPolicy.DISTANCE_THRESHOLD_METERS,
-            LocationPolicy.requiredDistanceMeters(10f, 10f, LocationPolicy.DISTANCE_THRESHOLD_METERS),
+            LocationPolicy.BASE_MOVEMENT_THRESHOLD_METERS,
+            LocationPolicy.effectiveMovementThresholdMeters(null, Float.NaN),
             0.0,
         )
         assertEquals(
-            LocationPolicy.MAP_ACTIVE_DISTANCE_THRESHOLD_METERS,
-            LocationPolicy.requiredDistanceMeters(10f, 10f, LocationPolicy.MAP_ACTIVE_DISTANCE_THRESHOLD_METERS),
+            LocationPolicy.BASE_MOVEMENT_THRESHOLD_METERS,
+            LocationPolicy.effectiveMovementThresholdMeters(null, null),
             0.0,
         )
     }
 
     @Test
-    fun `unusable accuracies do not expand the movement threshold`() {
-        assertEquals(
-            LocationPolicy.DISTANCE_THRESHOLD_METERS,
-            LocationPolicy.requiredDistanceMeters(null, Float.NaN, LocationPolicy.DISTANCE_THRESHOLD_METERS),
-            0.0,
-        )
+    fun `poor accuracy never lowers the base threshold`() {
+        // Poor accuracy alone widens the required distance; it can never be
+        // interpreted as evidence of movement.
+        assertEquals(300.0, LocationPolicy.effectiveMovementThresholdMeters(150f, 150f), 0.0)
     }
 
     @Test

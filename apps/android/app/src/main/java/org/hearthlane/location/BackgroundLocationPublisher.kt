@@ -72,6 +72,10 @@ internal class BackgroundLocationPublisher(
         val lastFixAgeMs: Long? = null,
         /** Last position-publish decision reason (observability only). */
         val lastPublishDecision: String? = null,
+        /** Displacement of the last assessed fix from the published baseline. */
+        val lastPublishDistanceMeters: Double? = null,
+        /** Adaptive threshold used by the last movement assessment. */
+        val lastEffectiveThresholdMeters: Double? = null,
         /** Last fix/pending decision reason (observability only). */
         val lastFixDecision: String? = null,
         /** Whether the machine is inside the transport backoff window. */
@@ -262,6 +266,7 @@ internal class BackgroundLocationPublisher(
                                 "decision" to if (decision.shouldPublish) "PUBLISH" else "SKIP",
                                 "reason" to decision.reason.name,
                                 "distanceMeters" to decision.distanceMeters,
+                                "thresholdMeters" to decision.effectiveThresholdMeters,
                                 "sinceLastAttemptMs" to decision.sinceLastAttemptMs,
                                 "sinceLastSuccessMs" to decision.sinceLastSuccessMs,
                             ),
@@ -412,6 +417,8 @@ internal class BackgroundLocationPublisher(
                 publishCount = m.publishCount,
                 hasPendingLocation = m.pending != null,
                 lastPublishDecision = m.lastDecision?.name,
+                lastPublishDistanceMeters = m.lastPublishDistanceMeters,
+                lastEffectiveThresholdMeters = m.lastEffectiveThresholdMeters,
                 lastFixDecision = m.lastFixDecision?.name,
                 backoffActive = m.backoffUntilMs != null && now < m.backoffUntilMs,
                 backoffAttempt = m.consecutiveFailures,
@@ -425,8 +432,12 @@ internal class BackgroundLocationPublisher(
     }
 
     companion object {
-        /** Machine time-evaluation cadence (no location reads). */
-        const val TICK_INTERVAL_MS = 30_000L
+        /**
+         * Machine time-evaluation cadence (no location reads). Short enough to
+         * honor the 2 s publish rate limit as a pending retry, never a periodic
+         * publish timer.
+         */
+        const val TICK_INTERVAL_MS = 2_000L
     }
 }
 
