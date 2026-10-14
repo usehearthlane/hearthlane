@@ -21,6 +21,7 @@ log.txt
 local.properties
 
 # Build and tool caches
+dist/
 .cache/
 .tmp/
 .gradle/
