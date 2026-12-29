@@ -32,7 +32,7 @@ class FrigateConnectionManager(
 ) {
 
     suspend fun connect(): FrigateConnection {
-        Log.i(TAG, "local probe started (baseUrl=${config.localBaseUrl})")
+        Log.i(TAG, "local probe started")
         val local = withTimeoutOrNull(config.localTimeoutMs) { localTransport.probe() }
             ?: FrigateTransportResult.Failure(
                 "local probe timed out after ${config.localTimeoutMs}ms",
@@ -48,7 +48,7 @@ class FrigateConnectionManager(
                 return FrigateConnection.Connected(TransportKind.LOCAL, local.version)
             }
             is FrigateTransportResult.Failure -> {
-                Log.i(TAG, "local probe failed: ${local.error}")
+                Log.i(TAG, "local probe failed")
             }
         }
 
@@ -59,7 +59,7 @@ class FrigateConnectionManager(
                 FrigateConnection.Connected(TransportKind.TAILSCALE, remote.version)
             }
             is FrigateTransportResult.Failure -> {
-                Log.i(TAG, "connection failed: ${remote.error}")
+                Log.i(TAG, "connection failed")
                 FrigateConnection.Failed(
                     error = remote.error,
                     authUrl = remote.authUrl,

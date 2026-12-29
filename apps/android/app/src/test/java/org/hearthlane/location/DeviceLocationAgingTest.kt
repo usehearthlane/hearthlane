@@ -57,12 +57,14 @@ class DeviceLocationAgingTest {
     }
 
     @Test
-    fun `presence ages locally across the ninety second threshold`() {
+    fun `presence ages locally across the five minute threshold`() {
         val state = knownState(recordedAt = t, lastSeen = t)
 
-        // The threshold is inclusive: exactly 90 s is still online.
         assertEquals(DevicePresence.ONLINE, state.resolvedAt(t + 90_000L).presence)
-        assertEquals(DevicePresence.OFFLINE, state.resolvedAt(t + 90_001L).presence)
+        assertEquals(DevicePresence.ONLINE, state.resolvedAt(t + 120_000L).presence)
+        // The threshold is inclusive: exactly 300 s is still online.
+        assertEquals(DevicePresence.ONLINE, state.resolvedAt(t + 300_000L).presence)
+        assertEquals(DevicePresence.OFFLINE, state.resolvedAt(t + 300_001L).presence)
     }
 
     @Test
@@ -103,28 +105,28 @@ class DeviceLocationAgingTest {
     @Test
     fun `available position combinations`() {
         assertCombo(5 * minute, 30_000L, PositionFreshness.AVAILABLE, DevicePresence.ONLINE)
-        assertCombo(5 * minute, 5 * minute, PositionFreshness.AVAILABLE, DevicePresence.OFFLINE)
+        assertCombo(5 * minute, 5 * minute + 1_000L, PositionFreshness.AVAILABLE, DevicePresence.OFFLINE)
         assertCombo(5 * minute, null, PositionFreshness.AVAILABLE, DevicePresence.UNKNOWN)
     }
 
     @Test
     fun `stale position combinations`() {
         assertCombo(25 * minute, 30_000L, PositionFreshness.STALE, DevicePresence.ONLINE)
-        assertCombo(25 * minute, 5 * minute, PositionFreshness.STALE, DevicePresence.OFFLINE)
+        assertCombo(25 * minute, 5 * minute + 1_000L, PositionFreshness.STALE, DevicePresence.OFFLINE)
         assertCombo(25 * minute, null, PositionFreshness.STALE, DevicePresence.UNKNOWN)
     }
 
     @Test
     fun `unknown position combinations`() {
         assertCombo(2 * 60 * minute, 30_000L, PositionFreshness.UNKNOWN, DevicePresence.ONLINE)
-        assertCombo(2 * 60 * minute, 5 * minute, PositionFreshness.UNKNOWN, DevicePresence.OFFLINE)
+        assertCombo(2 * 60 * minute, 5 * minute + 1_000L, PositionFreshness.UNKNOWN, DevicePresence.OFFLINE)
         assertCombo(2 * 60 * minute, null, PositionFreshness.UNKNOWN, DevicePresence.UNKNOWN)
     }
 
     @Test
     fun `no position combinations keep presence independent`() {
         assertEquals(DevicePresence.ONLINE, noneState(lastSeen = t).resolvedAt(t + 30_000L).presence)
-        assertEquals(DevicePresence.OFFLINE, noneState(lastSeen = t).resolvedAt(t + 5 * minute).presence)
+        assertEquals(DevicePresence.OFFLINE, noneState(lastSeen = t).resolvedAt(t + 5 * minute + 1_000L).presence)
         assertEquals(DevicePresence.UNKNOWN, noneState(lastSeen = null).resolvedAt(t + 30_000L).presence)
         assertNull(noneState(lastSeen = t).resolvedAt(t + 30_000L).position())
     }

@@ -46,8 +46,8 @@ android {
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 7
-        versionName = "0.2.0"
+        versionCode = 8
+        versionName = "0.3.0"
 
         // Default environment for the shared Frigate/relay base domain. The
         // app points PROD and UAT at the same base domain (Frigate is shared);

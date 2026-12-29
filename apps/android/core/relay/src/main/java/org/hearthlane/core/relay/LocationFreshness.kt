@@ -60,10 +60,10 @@ object LocationFreshnessRules {
 
     /**
      * A device is considered offline once its last qualifying activity is
-     * older than this. It MUST match the relay's presence TTL (90 s) so the
+     * older than this. It MUST match the relay's presence TTL (300 s) so the
      * locally-aged status never contradicts the authoritative one.
      */
-    const val PRESENCE_OFFLINE_AFTER_MS = 90_000L
+    const val PRESENCE_OFFLINE_AFTER_MS = 300_000L
 
     /**
      * Ages the relay-reported [presence] locally against [nowEpochMs] using the

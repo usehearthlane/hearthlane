@@ -40,7 +40,7 @@ class TailscaleTransport(
                 authRequired = true,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Frigate probe via Tailscale failed: ${e.message}")
+            Log.w(TAG, "Frigate probe via Tailscale failed (${e.javaClass.simpleName})")
             FrigateTransportResult.Failure(e.message ?: "Tailscale probe failed")
         }
     }

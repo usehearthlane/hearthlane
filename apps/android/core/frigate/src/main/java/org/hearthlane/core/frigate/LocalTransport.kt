@@ -23,7 +23,7 @@ class LocalTransport(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "local probe failed: ${e.message}")
+            Log.w(TAG, "local probe failed (${e.javaClass.simpleName})")
             FrigateTransportResult.Failure(e.message ?: "local probe failed")
         }
 

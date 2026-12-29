@@ -14,6 +14,9 @@ approve, schedule or implement any item.
 
 - Reconcile the recovered backlog audit with the verified `v0.2.0`
   implementation and deployment status.
+- Distinguish the committed `v0.2.0` baseline from local uncommitted work-in-
+  progress and from owner-reported UAT validation that is not independently
+  verified in the repository.
 - Preserve every recovered item with a stable ID and full traceability.
 - Separate what is implemented, tested, physically validated, deployed to UAT,
   deployed to production, released, and confirmed installed by the user.
@@ -62,26 +65,57 @@ away, or closed silently.
 
 ## 2. Current release baseline
 
-- **Current release:** `v0.2.0` (`versionCode 7`, `versionName 0.2.0`).
+- **Last published release:** `v0.2.0` (`versionCode 7`, `versionName 0.2.0`).
+- **Release preparation (working tree, uncommitted):** `v0.3.0`
+  (`versionCode 8`, `versionName 0.3.0`; UAT `0.3.0-uat`). It incorporates the
+  presence cadence/TTL optimization, Android log redaction, and the existing
+  local `Dockerfile`/`compose.yaml` development-environment diffs as-is. It is
+  not yet committed, tagged, published, deployed, or installed.
+- **Repository HEAD at this reconciliation:** `f4b9c85` on `main` — two commits
+  after the `v0.2.0` release commit: `3e82f23` (this backlog) and `f4b9c85`
+  (`.gitignore` for `dist/` build output). Android Gradle now declares
+  `versionName 0.3.0` / `versionCode 8`.
+- **Presence optimization (in the v0.3.0 preparation):** the working tree
+  contains local, uncommitted changes to the presence cadence and TTL: 60 s
+  heartbeats on Wi-Fi/other, 120 s on cellular, a 30/60/120/240/300 s retry
+  backoff, and a 300 s Relay/client offline TTL. These changes are **not** part
+  of the `v0.2.0` baseline and are not committed. Location acquisition and
+  publishing policy are unchanged by this work.
+- **Log redaction (in the v0.3.0 preparation):** Android connection logs no
+  longer include base URLs, probe error text, or exception messages; they keep
+  only transport/reason labels and exception class names. This does not change
+  connectivity behavior or the location policy.
+- **Owner-reported UAT validation:** the presence optimization above was
+  implemented and validated in UAT over the local DNS/relay path, with no
+  Tailscale fallback observed. This is owner-provided and was not independently
+  reproduced for this reconciliation. Last known UAT install: **2026-10-19**,
+  `org.hearthlane.uat`, version `0.2.0-uat` (`versionCode 7`), SHA-256
+  `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`; that
+  install predates `v0.3.0`, and the current installed build is not verified.
 - **Release commit:** `635b5e11a18d6a4af081d7723b3a9a163d6ece40`
   (`chore: prepare Hearthlane 0.2.0 release`).
 - **GitHub Release:** `Hearthlane 0.2.0` published; signed production APK
   uploaded and verified against its SHA-256 checksum. Production installation on
   the user's device was **not** performed during release publication.
 - **Relay production:** migrated to the monorepo and deployed on Proxmox
-  **CT 113** at commit `635b5e1`. Includes location timestamp ordering, HTTP
-  `409` rejection of stale updates, SSE, device presence, `presence.updated`
-  events, and `presence`/`lastSeenAtEpochMs` in `GET /devices`. Production
-  state was preserved; a backup and rollback image were created; the service was
-  verified healthy.
+  **CT 113** at commit `635b5e1` (the `v0.2.0` rollout). Includes location
+  timestamp ordering, HTTP `409` rejection of stale updates, SSE, device
+  presence, `presence.updated` events, and `presence`/`lastSeenAtEpochMs` in
+  `GET /devices`; presence uses the **90 s TTL** in that build. Production state
+  was preserved; a backup and rollback image were created; the service was
+  verified healthy. **No production change occurred during the later UAT
+  presence optimization**, and the 300 s-TTL relay was not deployed to PROD.
 - **Android location:** movement-only publishing implemented (initial valid
   publish, adaptive movement threshold, minimum publish interval, retry after
   failed movement publish, independent presence heartbeat). Physical stationary
   testing confirmed publishing stops while presence heartbeats continue; real
-  driving tests confirmed movement publishing.
-- **Device presence:** implemented and physically tested; Online → Offline →
-  Online transitions verified. Presence is ephemeral and independent of
-  location.
+  driving tests confirmed movement publishing. Follow Mode physical validation is
+  not evidenced and remains pending.
+- **Device presence (baseline build):** implemented and physically tested;
+  Online → Offline → Online transitions verified. Presence is ephemeral and
+  independent of location. The later 60 s/120 s cadence and 300 s TTL
+  optimization is in the uncommitted `v0.3.0` release preparation described
+  above, not part of this baseline.
 - **Live View:** player lifecycle corrected so scrolling the event list does not
   reload/recreate/reconnect the stream; physically validated.
 - **Supporting commits:** `d600e96` (device presence + movement-only location),
@@ -145,7 +179,11 @@ marked `UNKNOWN`.
 
 Counts in later sections are authoritative; this table is a navigational
 summary. `RJ` items are closed by decision (see section 14) and `UC` items are
-being resolved by this reconciliation.
+being resolved by this reconciliation. `BG` completion is per-dimension:
+`BG-02` is complete for source and physical validation on the baseline, but its
+current installation is `NOT_CONFIRMED`; the presence optimization is in the
+uncommitted `v0.3.0` preparation (`versionCode 8`) and is owner-reported rather
+than independently verified (section 15).
 
 ---
 
@@ -434,6 +472,11 @@ being resolved by this reconciliation.
 - **Status:** Source: `N/A` · Tests: `N/A` · Physical: `NO` · others `N/A`
 - **Priority proposal:** P2 · **Complexity:** `M` · **Milestone:** `v0.3.0`
 - **Evidence:** historical `apps/android/docs/REQUIREMENTS.md` NFR-005.
+- **Notes:** **Still pending and not satisfied by the presence optimization.** A
+  60-minute battery observation was discussed, but it is not known to have been
+  completed and no measurement result is recorded. Do not describe the presence
+  optimization as battery-validated. Battery use is one of the two observability
+  priorities (section 9).
 
 ### PR-04 — Tailscale session lifecycle efficiency
 
@@ -609,6 +652,13 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
 
 ## 9. Observability
 
+**Scope (owner-provided priority):** observability is currently limited to
+**battery use** (see `PR-03`) and **fatal, user-facing errors**. Broad
+telemetry, an Android→relay metric pipeline, and Netdata integration are **not**
+current priorities and remain unimplemented proposals. Nothing in this section
+is approved by this scope note. There is no dedicated fatal-error observability
+item yet; that is an identified gap for v0.3.0 scoping, not a completed feature.
+
 ### OBS-01 — Netdata integration
 
 - **Description:** Privacy-safe observability for Hearthlane components.
@@ -617,8 +667,8 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
 - **Component:** Relay / Android
 - **Origin:** `HISTORICAL_PROPOSAL` (recovered; not approved for implementation)
 - **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `L` · **Milestone:** `v0.3.0` or
-  `v0.4.0` (subject to review)
+- **Priority proposal:** P3 · **Complexity:** `L` · **Milestone:** deferred —
+  not a current priority (broad telemetry is out of scope)
 - **Evidence:** recovered proposal from the planning discussion.
 - **Investigations:**
   - Connectivity transitions.
@@ -639,7 +689,8 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
 - **Component:** Android / Relay
 - **Origin:** `HISTORICAL_PROPOSAL` *(derived from `OBS-01`)*
 - **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `L` · **Milestone:** `v0.4.0`
+- **Priority proposal:** P3 · **Complexity:** `L` · **Milestone:** deferred —
+  not a current priority
 - **Dependencies:** `OBS-01`, open product decision (section 19)
 
 ### OBS-03 — Relay operational metrics to Netdata
@@ -648,7 +699,8 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
 - **Component:** Relay
 - **Origin:** `HISTORICAL_PROPOSAL` *(derived from `OBS-01`)*
 - **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** `v0.4.0`
+- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** deferred —
+  not a current priority
 - **Dependencies:** `OBS-01`
 
 ### OBS-04 — Connectivity-transition metrics
@@ -657,21 +709,24 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
 - **Origin:** `HISTORICAL_PROPOSAL` *(derived from `OBS-01`)*
 - **Status:** Source: `PARTIAL` (local diagnostics exist; no metrics export) ·
   others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `M` · **Dependencies:** `OBS-01`
+- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** deferred —
+  not a current priority · **Dependencies:** `OBS-01`
 
 ### OBS-05 — Presence heartbeat and SSE health metrics
 
 - **Component:** Relay
 - **Origin:** `HISTORICAL_PROPOSAL` *(derived from `OBS-01`)*
 - **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `M` · **Dependencies:** `OBS-01`
+- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** deferred —
+  not a current priority · **Dependencies:** `OBS-01`
 
 ### OBS-06 — Relay error and latency metrics
 
 - **Component:** Relay
 - **Origin:** `HISTORICAL_PROPOSAL` *(derived from `OBS-01`)*
 - **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `M` · **Dependencies:** `OBS-01`
+- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** deferred —
+  not a current priority · **Dependencies:** `OBS-01`
 
 ### OBS-07 — Relay health endpoint (`GET /health`)
 
@@ -697,7 +752,9 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
   `services/relay/deploy/compose.yml` — no `HEALTHCHECK`/`healthcheck`.
   `services/relay/main.go` — no health wiring.
 - **Notes:** A health check must never become a presence/registration side
-  channel.
+  channel. This is a lightweight operational probe, not telemetry; it is
+  consistent with the narrowed observability scope and does not imply the
+  Netdata/metrics proposals (`OBS-01`–`OBS-06`).
 
 ### TD-03 — R8/ProGuard disabled
 
@@ -764,8 +821,12 @@ See section 6 (`DF-03`); listed here as a security-relevant item.
 - **Component:** Repository
 - **Origin:** `VALIDATION_GAP`
 - **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P1 · **Complexity:** `M` · **Milestone:** `v0.3.0`
+- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** `v0.4.0+`
+  (owner: CI is **not** a current priority)
 - **Evidence:** absence of `.github/`; `AGENTS.md` §11 test commands.
+- **Notes:** Kept as debt, not v0.3.0 work. Deprioritized by the owner for the
+  current cycle; do not plan it ahead of battery measurement
+  (`PR-03`) or fatal-error observability.
 
 ### VA-05 — Manual release process
 
@@ -892,13 +953,18 @@ section 15):
 | PR-10 | Permission revocation | OPEN | P2 | v0.3.0 |
 | PR-11 | LAN/Tailscale diagnostics | PARTIAL | P3 | v0.3.0 |
 | VA-03 | Cross-component integration test opt-in | PARTIAL | P2 | v0.3.0 |
-| VA-04 | No CI/CD | OPEN | P1 | v0.3.0 |
+| VA-04 | No CI/CD | OPEN | P3 | v0.4.0+ (not a current priority) |
 | VA-05 | Manual release process | PARTIAL | P2 | v0.4.0 |
 | VA-06 | Build reproducibility | PARTIAL | P3 | v0.4.0 |
 
 Resolved validation gaps previously reported as pending: movement publishing
 (Phase 4.5E), SSE physical validation over Tailscale/NPM, and Android device
 presence (Online→Offline→Online). See section 15.
+
+The later presence optimization (60 s/120 s cadence, 300 s TTL) is
+owner-reported as UAT-validated over the local DNS/relay path, not independently
+reproduced here. A 60-minute battery observation is not known to have been
+completed; `PR-03` remains open.
 
 ### Unclear items (`UC`)
 
@@ -941,7 +1007,7 @@ Consolidated index of recovered historical proposals (details in sections 6,
 | FU-03b | iOS support | future |
 | FU-03c | Android TV support | future |
 | FU-04 | Additional integrations | future |
-| OBS-01..06 | Netdata observability | v0.3.0/v0.4.0 |
+| OBS-01..06 | Netdata observability | deferred (not a current priority) |
 | SEC-01 | Internal CA support | v0.4.0 |
 
 ---
@@ -969,26 +1035,56 @@ Preserved for the historical record. **Do not automatically reopen.**
 ## 15. Completed items
 
 Acknowledged as implemented/validated/deployed/released per the verified
-`v0.2.0` baseline. Original IDs are preserved.
+`v0.2.0` baseline. Original IDs are preserved. Dimensions remain independent: a
+"completed" item is not necessarily deployed everywhere or installed.
 
-### Release and deployment
+### Confirmed backlog (`BG-01`–`BG-06`) — environment/status
 
-- **BG-01** — Relay presence publish/validate: **deployed to production**.
-- **BG-03** — Relay PROD upgrade to monorepo (ordering, `409`, SSE, presence):
-  **deployed on CT 113** at `635b5e1`; state preserved; backup/rollback created;
-  verified healthy.
-- **BG-05 / VA-02** — SSE physical validation over Tailscale/NPM: **validated**
-  (Relay UAT SSE deployed and validated; Android UAT synchronization works).
-- **BG-06** — Reliable `location.updated` on the deployed relay + resync after
-  reconnection: **implemented and deployed**.
+| ID | Item | Source | UAT | Prod | Released | Installed |
+|---|---|---|---|---|---|---|
+| `BG-01` | Relay presence publish/validate | `IMPLEMENTED` | `DEPLOYED` (baseline; 300 s optimization owner-reported) | `DEPLOYED` at `635b5e1` with the 90 s TTL | `RELEASED` (baseline); 300 s optimization `NOT_RELEASED` (v0.3.0 prepared) | `N/A` |
+| `BG-02` | Android presence heartbeat/deployment | `IMPLEMENTED` (baseline committed; optimization in v0.3.0 preparation, uncommitted) | `DEPLOYED`; owner-reported validation | `NOT_DEPLOYED` | `NOT_RELEASED` (v0.3.0 prepared, `versionCode 8`) | **last known 2026-10-19** (`0.2.0-uat`/7); current `NOT_CONFIRMED` |
+| `BG-03` | Relay PROD upgrade to monorepo | `IMPLEMENTED` | `N/A` (separate host) | `DEPLOYED` at `635b5e1`; no recorded change since | `RELEASED` | `N/A` |
+| `BG-04` | Movement publishing physical validation | `IMPLEMENTED` | `DEPLOYED` | Android PROD unchanged | `RELEASED` | `CONFIRMED` (UAT device); production `NOT_CONFIRMED` |
+| `BG-05` | SSE physical validation over Tailscale/NPM | `IMPLEMENTED` | `DEPLOYED` and validated | Relay `DEPLOYED`; Android PROD not updated | `RELEASED` | `CONFIRMED` (UAT device); production `NOT_CONFIRMED` |
+| `BG-06` | Reliable `location.updated` + resync | `IMPLEMENTED` | `DEPLOYED` | `DEPLOYED` at `635b5e1` | `RELEASED` | `CONFIRMED` (UAT device); production `NOT_CONFIRMED` |
+
+Reconciliation notes:
+
+- **Two timelines.** The `v0.2.0` Relay PROD rollout at `635b5e1` predates the
+  later UAT presence optimization. No production change occurred during that
+  UAT activity, and no production deployment is implied by it.
+- **Owner-provided UAT facts.** The 300 s-TTL Relay UAT presence optimization
+  and the Android UAT presence validation were reported by the owner, over the
+  local DNS/relay path, with no observed Tailscale fallback. They were not
+  independently reproduced for this reconciliation.
+- **Installed identity.** The last known UAT install is **2026-10-19**:
+  `org.hearthlane.uat`, version `0.2.0-uat` (`versionCode 7`), SHA-256
+  `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`. This is
+  **last known, not current** — the installed build was not inspected. That
+  install predates the `v0.3.0` preparation (`versionCode 8`); the recorded digest
+  identifies only the 2026-10-19 artifact, not the `v0.3.0` build or the current
+  installation. The artifact validated in UAT is not tied to a commit, so the
+  uncommitted `v0.3.0` working tree cannot be assumed byte-identical to it.
+- **Release preparation.** `v0.3.0` (`versionName 0.3.0`, `versionCode 8`; UAT
+  `0.3.0-uat`) is prepared in the working tree with the presence cadence/TTL
+  optimization, Android log redaction, and the existing local
+  `Dockerfile`/`compose.yaml` development-environment diffs as-is. It is not
+  committed, tagged, published, deployed, or installed. The `.opencode/`
+  working-tree changes are not part of the release preparation.
+- **Movement vs Follow Mode.** Physical movement publishing is validated. Follow
+  Mode physical validation is **not** evidenced and remains pending.
+- **Battery.** The 60-minute battery observation is not known to have been
+  completed; `PR-03` remains open and no battery claim is made for the presence
+  optimization.
+
+### Other completed items
+
 - **VA-07** — Relay state backup/rollback for the `635b5e1` migration:
   **completed** (retained as a standing procedure).
 - **BG-04 / VA-01 / KB-04 / UC-02** — Phase 4.5E movement validation:
   **completed** (driving tests confirmed movement publishing; documentation
-  conflict resolved).
-- **BG-02** — Android presence deployment: source `IMPLEMENTED`, Physical
-  `YES`; **Installed: `NOT_CONFIRMED`** (production installation is a user
-  action and was not performed during release publication).
+  conflict resolved). This covers movement publishing, not Follow Mode.
 - **HP-01** — Frigate integration (live view, recent events, playback, error
   states): **implemented** (`EventDetailScreen`, `RecentEventsSection`,
   `EventFormat`).
@@ -999,9 +1095,14 @@ Acknowledged as implemented/validated/deployed/released per the verified
   (≤50 m accuracy rule; base 50 m map-active / 100 m background), 2 s minimum
   publish interval, retry-after-failure, independent presence heartbeat.
 - Physical stationary test: publishing stops while presence heartbeats continue.
-- Real driving tests: movement publishing confirmed.
-- Device presence: Online → Offline → Online verified; ephemeral, independent of
-  location.
+- Real driving tests: movement publishing confirmed. Follow Mode remains
+  unvalidated on a physical device.
+- Device presence (baseline build): Online → Offline → Online verified;
+  ephemeral, independent of location.
+- Presence optimization (in the uncommitted v0.3.0 preparation): 60 s
+  Wi-Fi/other, 120 s cellular, 30/60/120/240/300 s retry backoff, 300 s
+  Relay/client TTL. Owner-reported UAT validation only (see notes above); not
+  committed, released, or confirmed installed.
 - Live View player lifecycle fix (`3dcdc80`): scrolling events no longer reloads
   the stream; physically validated.
 
@@ -1057,22 +1158,38 @@ See `INC-01` in section 16.
 
 Proposals only; subject to review and approval.
 
-### v0.3.0 — Rollout, presence lifecycle and reliability
+### v0.3.0 — Presence lifecycle, battery measurement and reliability
+
+Owner priority: battery use and fatal user-facing errors. CI and broad telemetry
+are **not** v0.3.0 priorities.
+
+**Release preparation note:** the uncommitted `v0.3.0` preparation
+(`versionCode 8`) packages the presence cadence/TTL optimization and Android log
+redaction. The items below remain proposals/open and are not part of that
+preparation unless implemented separately.
 
 - **Approved decisions (section 18):** Relay device lifecycle — `KB-01`
-  (registration/presence separation; `TD-01`), `OBS-07` (`GET /health`).
-- **Bugs:** `KB-01` (presence lifecycle; `TD-01`), `UC-01` (icon status).
-- **Reliability/validation:** `PR-01`, `PR-03`, `PR-05`, `PR-07`, `PR-08`,
+  (registration/presence separation; `TD-01`), `OBS-07` (`GET /health`, a
+  lightweight health probe rather than telemetry).
+- **Power/reliability:** `PR-03` (battery/radio measurement — **still pending**,
+  including the 60-minute observation), `PR-01`, `PR-05`, `PR-07`, `PR-08`,
   `PR-10`, `PR-11`.
-- **Infrastructure:** `VA-03`, `VA-04`, `TD-08`, `OPS-01`, `OPS-02`.
+- **Bugs/validation:** `KB-01` (presence lifecycle; `TD-01`), `UC-01` (icon
+  status), `VA-03` (cross-component test), `TD-08` (planning docs).
+- **Observability:** targeted handling of fatal, user-facing errors only (no
+  broad metrics pipeline; see section 9).
 - **Polish:** `DF-01`, `DF-02`.
-- **Optional (subject to review):** `OBS-01`/`OBS-02`/`OBS-03`.
+- **Deferred out of v0.3.0:** `VA-04` (CI), `OPS-01`, `OPS-02`, and
+  `OBS-01`–`OBS-06` (broad telemetry).
 
 ### v0.4.0 — Hardening and operations
 
 - `TD-02` (TLS), `SEC-01` (internal CA), `TD-03` (R8), `TD-06` (device
   retirement), `VA-05` (release automation), `VA-06` (reproducible builds),
-  `HP-02`, `HP-03`, `DF-03`, `OBS-04`/`OBS-05`/`OBS-06`.
+  `VA-04` (CI, when prioritized), `OPS-01`, `OPS-02`, `HP-02`, `HP-03`,
+  `DF-03`, `OBS-04`/`OBS-05`/`OBS-06`.
+- `OBS-01`–`OBS-03` only if the owner approves a telemetry scope; broad
+  telemetry is not a current priority.
 
 ### v0.5.0+ / future
 
@@ -1172,7 +1289,16 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 - GitHub Release `v0.2.0` metadata and assets.
 - `dist/hearthlane-0.2.0/SOURCE.md`, `SHA256SUMS.txt`.
 - Deployment commit `635b5e11a18d6a4af081d7723b3a9a163d6ece40`.
-- Repository commit history (branch `main`, HEAD `635b5e1`).
+- Repository commit history (branch `main`, HEAD `f4b9c85`).
+- Working tree at the `v0.3.0` release preparation (`versionName 0.3.0`,
+  `versionCode 8`), including the uncommitted Android/Relay changes.
+- Owner-provided UAT/release facts supplied for this reconciliation: UAT
+  validation of the presence optimization over the local DNS/relay path (no
+  observed Tailscale fallback), the last known UAT install (2026-10-19,
+  `org.hearthlane.uat` `0.2.0-uat`/`versionCode 7`, SHA-256
+  `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`), and the
+  absence of a completed 60-minute battery observation. These are **not**
+  repository evidence and are not independently verified.
 
 ### Historical planning documents (removed in `ddab795`; recovered from `ddab795^` / `8ec8ff8`)
 
@@ -1195,6 +1321,8 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 
 | Commit | Subject |
 |---|---|
+| `f4b9c85` | chore: ignore dist/ build output |
+| `3e82f23` | docs: add reconciled v0.3.0 backlog |
 | `635b5e1` | chore: prepare Hearthlane 0.2.0 release |
 | `d600e96` | feat: add device presence and movement-only location updates |
 | `3dcdc80` | fix(android): keep the live player across fullscreen transitions |
@@ -1218,6 +1346,68 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 
 ## 21. Files changed
 
-- `docs/BACKLOG.md` (new).
+- `docs/BACKLOG.md` (initial reconciliation; later UAT/release reconciliation;
+  `v0.3.0` release-preparation status and metadata).
+- `README.md` (`v0.3.0` release-preparation status and metadata).
+- `apps/android/app/build.gradle.kts` (`versionCode 8`, `versionName 0.3.0`).
+- `apps/android/THIRD_PARTY_NOTICES.md` (release version heading `0.3.0`).
+- Android and Relay source/tests included in the `v0.3.0` preparation
+  (presence cadence/TTL, log redaction).
+- `Dockerfile` and `compose.yaml` (existing working-tree development-environment
+  diffs included as-is; not edited by this preparation).
 
-No source code, configuration, or deployment file was modified.
+The `.opencode/` working-tree changes are not part of the `v0.3.0` preparation.
+`AGENTS.md` was not modified by the preparation.
+
+---
+
+## 22. v0.3.0 release preparation (working tree, uncommitted)
+
+- **Version metadata:** `versionName 0.3.0`, `versionCode 8`; UAT suffix
+  `-uat` (`0.3.0-uat`).
+- **Included application changes:** network-aware presence heartbeat (60 s
+  Wi-Fi/other, 120 s cellular) with decoupled 30/60/120/240/300 s retry
+  backoff; Relay/client presence offline TTL of 300 s; Android log redaction
+  (no base URLs, error text, or exception messages in connection logs).
+- **Included development-environment changes:** existing local `Dockerfile` and
+  `compose.yaml` diffs, kept exactly as currently configured. Compose runtime
+  validation (`docker compose config`/build/service launch) was unavailable in
+  this workspace because Docker CLI and the sibling `../docker-ai-agents` path
+  are unavailable; this is not recorded as a failure. Remote Compose alone was
+  not treated as evidence that the owner's local workspace configuration is
+  broken.
+- **Unchanged:** location acquisition/publishing policy; Relay HTTP/SSE
+  contract; PROD deployment.
+- **Excluded:** `.opencode/` working-tree changes.
+- **Status:** not committed, staged, tagged, published, deployed, or installed.
+  The last known UAT installation remains the 2026-10-19 `0.2.0-uat`
+  (`versionCode 7`) with SHA-256
+  `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`; the
+  `v0.3.0` build is not assumed installed.
+- **Remaining release steps:** review the diff; commit; build signed release
+  artifacts; compute and record their digests; publish the GitHub Release
+  `v0.3.0`; deploy Relay UAT/PROD and install Android builds only under their
+  separate authorizations.
+
+---
+
+## 23. v0.3.0 validation record
+
+- **Relay:** `go build ./...`, `go vet ./...`, and
+  `go test -race -count=1 ./...` passed.
+- **Android:** an initial full run stalled in
+  `:core:relay:testDebugUnitTest` in
+  `RelaySseClientTest.cancellation closes the stream and interrupts a blocked
+  read` and hit its 3600 s execution timeout (exit 143). A focused rerun
+  (`timeout 5m ./gradlew :core:relay:testDebugUnitTest --tests
+  org.hearthlane.core.relay.RelaySseClientTest`) passed (exit 0) without source
+  changes. The full Android validation
+  (`./gradlew test lint :app:assembleDebug :app:assembleUatDebug`) then passed
+  (exit 0), including `lint`, both debug assemblies, and
+  `:app:verifyUatSigning`. One intermediate full run failed transiently at
+  `:app:packageProdDebug`; re-running that task alone passed, and the subsequent
+  full run completed successfully.
+- **Compose runtime:** unavailable in this workspace (Docker CLI and sibling
+  `../docker-ai-agents` path unavailable); not counted as a failure.
+- **Signing:** `:app:verifyUatSigning` ran and passed; the UAT APK was verified
+  as signed with the permanent UAT keystore.

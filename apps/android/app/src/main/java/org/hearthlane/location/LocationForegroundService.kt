@@ -171,6 +171,9 @@ class LocationForegroundService : Service() {
             connectTimeoutMs = RelayConfig("", "").tailscaleConnectTimeoutMs,
         )
         locationGateway = gateway
+        // Active transport label, read per cycle: used by the transport session
+        // and by the network-aware presence heartbeat cadence.
+        val networkLabel: () -> String? = { connectivityManager?.let(::networkTypeLabel) }
         val session = RelayPublishSession(
             gateway = gateway,
             config = {
@@ -179,7 +182,7 @@ class LocationForegroundService : Service() {
                     tailscaleBaseUrl = settings.relayBaseUrl.value,
                 )
             },
-            networkType = { connectivityManager?.let(::networkTypeLabel) },
+            networkType = networkLabel,
         )
         val p = BackgroundLocationPublisher(
             publish = { id, loc -> relayMutex.withLock { session.publish(id, loc) } },
@@ -218,6 +221,8 @@ class LocationForegroundService : Service() {
             deviceId = { AppSettings.nodeHostname(settings.nodeSuffix.value) },
             scope = serviceScope,
             onFailure = session::invalidate,
+            // Battery-first: slower cadence on cellular, tighter on Wi-Fi/other.
+            intervalMs = { PresenceIntervalPolicy.intervalMsFor(networkLabel()) },
         )
         heartbeat = h
         loopJob = serviceScope.launch { p.start() }

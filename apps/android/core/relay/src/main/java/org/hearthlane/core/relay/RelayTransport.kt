@@ -62,7 +62,7 @@ class LocalRelayTransport(
             },
             onFailure = { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.w(TAG, "local relay probe failed: ${e.message}")
+                Log.w(TAG, "local relay probe failed (${e.javaClass.simpleName})")
                 RelayTransportResult.Failure(e.message ?: "local relay probe failed")
             },
         )
@@ -117,7 +117,7 @@ class TailscaleRelayTransport(
                 authRequired = true,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "relay probe via Tailscale failed: ${e.message}")
+            Log.w(TAG, "relay probe via Tailscale failed (${e.javaClass.simpleName})")
             RelayTransportResult.Failure(e.message ?: "Tailscale relay probe failed")
         }
 

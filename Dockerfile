@@ -55,8 +55,6 @@ RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
     && mkdir -p "${GOPATH}" \
     && chown -R agent:agent "${GOPATH}"
 
-RUN apt-get update && apt-get install -y gh
-
 USER agent
 
 RUN go install golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION} \

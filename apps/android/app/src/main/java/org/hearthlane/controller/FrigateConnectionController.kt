@@ -185,7 +185,7 @@ class FrigateConnectionController internal constructor(
         }
         _connecting.value = true
         val baseUrl = settings.frigateBaseUrl.value
-        Log.i(TAG, "connect requested (baseUrl=$baseUrl, restartPlayback=$restartPlayback)")
+        Log.i(TAG, "connect requested (restartPlayback=$restartPlayback)")
         connectJob?.cancel()
         connectJob = scope.launch {
             var result: FrigateConnection? = null

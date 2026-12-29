@@ -77,7 +77,7 @@ func newPresenceServer(t *testing.T) (*env, *fakeClock) {
 		filepath.Join(t.TempDir(), "state.json"),
 		state.New(),
 		server.WithNow(clock.Now),
-		server.WithPresenceTTL(90*time.Second),
+		server.WithPresenceTTL(300*time.Second),
 		server.WithPresenceSweepDisabled(),
 	)
 	return e, clock
@@ -183,7 +183,7 @@ func TestDeviceGoesOfflineAfterTTL(t *testing.T) {
 		t.Fatalf("presence = %q, want online", got)
 	}
 
-	clock.Advance(90 * time.Second)
+	clock.Advance(300 * time.Second)
 	// Exactly at the TTL boundary the device is still online (inclusive).
 	if got := getDevices(t, e)["d1"].Presence; got != "online" {
 		t.Fatalf("presence at TTL = %q, want online", got)
@@ -195,13 +195,40 @@ func TestDeviceGoesOfflineAfterTTL(t *testing.T) {
 	}
 }
 
+// TestDefaultPresenceTTLIsFiveMinutes pins the shipped default: a healthy
+// client heartbeating every 120 s (cellular) plus one tolerated miss stays
+// online, and only ages out after 300 s without qualifying activity.
+func TestDefaultPresenceTTLIsFiveMinutes(t *testing.T) {
+	clock := newFakeClock()
+	e := newTestServerWithOptions(
+		t,
+		filepath.Join(t.TempDir(), "state.json"),
+		state.New(),
+		server.WithNow(clock.Now),
+		server.WithPresenceSweepDisabled(),
+	)
+	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
+
+	clock.Advance(299 * time.Second)
+	if got := getDevices(t, e)["d1"].Presence; got != "online" {
+		t.Fatalf("presence before default TTL = %q, want online", got)
+	}
+
+	clock.Advance(2 * time.Second)
+	if got := getDevices(t, e)["d1"].Presence; got != "offline" {
+		t.Fatalf("presence past default TTL = %q, want offline", got)
+	}
+}
+
 func TestPresenceHeartbeatRefreshesTTL(t *testing.T) {
 	e, clock := newPresenceServer(t)
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 
-	clock.Advance(60 * time.Second)
+	// A refresh just before the TTL expires must extend the deadline, even
+	// though the total elapsed time since the first heartbeat exceeds the TTL.
+	clock.Advance(200 * time.Second)
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
-	clock.Advance(60 * time.Second)
+	clock.Advance(200 * time.Second)
 
 	if got := getDevices(t, e)["d1"].Presence; got != "online" {
 		t.Fatalf("presence = %q, want online after refresh", got)
@@ -294,7 +321,7 @@ func TestSSEOfflineTransitionEmittedOnce(t *testing.T) {
 	// Drain the online event.
 	readEvent(t, sub)
 
-	clock.Advance(91 * time.Second)
+	clock.Advance(301 * time.Second)
 	e.srv.SweepPresence()
 	if ev := readEvent(t, sub); ev.Type != "presence.updated" || ev.DeviceID != "d1" {
 		t.Fatalf("expected offline presence.updated, got %+v", ev)
@@ -313,7 +340,7 @@ func TestSSEReOnlineAfterOfflineEmitsAgain(t *testing.T) {
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 	readEvent(t, sub) // online
 
-	clock.Advance(91 * time.Second)
+	clock.Advance(301 * time.Second)
 	e.srv.SweepPresence()
 	readEvent(t, sub) // offline
 

@@ -33,7 +33,7 @@ class RelayConnectionManager(
 ) {
 
     suspend fun connect(): RelayConnection {
-        Log.i(TAG, "local relay probe started (baseUrl=${config.localBaseUrl})")
+        Log.i(TAG, "local relay probe started")
         val local = withTimeoutOrNull(config.localTimeoutMs) { localTransport.probe() }
             ?: RelayTransportResult.Failure(
                 "local relay probe timed out after ${config.localTimeoutMs}ms",
@@ -46,7 +46,7 @@ class RelayConnectionManager(
                 return RelayConnection.Connected(RelayTransportKind.LOCAL)
             }
             is RelayTransportResult.Failure -> {
-                Log.i(TAG, "local relay probe failed: ${local.error}")
+                Log.i(TAG, "local relay probe failed")
             }
         }
 
@@ -57,7 +57,7 @@ class RelayConnectionManager(
                 RelayConnection.Connected(RelayTransportKind.TAILSCALE)
             }
             is RelayTransportResult.Failure -> {
-                Log.i(TAG, "relay connection failed: ${remote.error}")
+                Log.i(TAG, "relay connection failed")
                 RelayConnection.Failed(
                     error = remote.error,
                     authUrl = remote.authUrl,

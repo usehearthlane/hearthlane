@@ -147,6 +147,13 @@ class LocationForegroundServiceTest {
     }
 
     @Test
+    fun `presence interval policy keeps the approved network-aware cadences`() {
+        assertEquals(60_000L, PresenceIntervalPolicy.WIFI_INTERVAL_MS)
+        assertEquals(120_000L, PresenceIntervalPolicy.CELLULAR_INTERVAL_MS)
+        assertEquals(60_000L, PresenceIntervalPolicy.FALLBACK_INTERVAL_MS)
+    }
+
+    @Test
     fun `destroy cleans up the exclusive gateway and is idempotent`() {
         setSharingEnabled(true)
         val service = Robolectric

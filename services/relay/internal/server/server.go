@@ -25,8 +25,10 @@ const (
 	defaultKeepalive = 20 * time.Second
 
 	// defaultPresenceTTL is how long a qualifying communication keeps a device
-	// online before it is considered offline.
-	defaultPresenceTTL = 90 * time.Second
+	// online before it is considered offline. It is sized to cover the slowest
+	// client heartbeat cadence (120 s on cellular) plus a tolerated miss, so a
+	// slow-but-healthy client is never reported offline between beats.
+	defaultPresenceTTL = 300 * time.Second
 
 	// presenceSweepInterval is how often the server scans for devices whose
 	// last qualifying communication aged past the presence TTL, so an offline

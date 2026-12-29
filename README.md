@@ -261,7 +261,9 @@ time-driven**: a stationary device never re-publishes its position. A failed
 movement-triggered publication is retried at the backoff expiry without requiring
 another 50 m of movement. Publication uses the LOCAL -> Tailscale transport.
 Movement is measured from the last published position, never from transient
-callbacks, and a failed network request never advances that baseline.
+callbacks, and a failed network request never advances that baseline. The later
+presence optimization does not change this acquisition/publishing policy; it
+changes only the presence heartbeat cadence and the relay presence TTL.
 
 **Ordering (relay).** The relay enforces a strict per-device rule based on
 `recordedAtEpochMs`:
@@ -286,25 +288,35 @@ location freshness:
   an accepted location publish (including a heartbeat-only one) or a
   `/presence` heartbeat. Viewer activity (`GET`s, the SSE subscription, nickname
   writes) never refreshes it.
-- **Online** = qualifying activity within the last **90 s**; **offline** = none
+- **Online** = qualifying activity within the last **300 s**; **offline** = none
   for longer; **unknown** = no last-seen evidence (for example after a relay
   restart, before fresh evidence).
 
 While the location foreground service runs, the app sends a coordinate-free
-`PUT /devices/{id}/presence` heartbeat on a target cadence of **30 s**. It never
-touches GPS or the location pipeline and its connection attempts are bounded by
-an exponential backoff (30 s → … → 5 min). The 30 s cadence is a target, not a
-guarantee under Android background limits or network loss. A `heartbeat` must
-never change location freshness, coordinates, accuracy, provider, speed or
-bearing.
+`PUT /devices/{id}/presence` heartbeat whose healthy cadence is chosen by the
+active transport (battery-first): **60 s** on Wi-Fi/LAN and on unknown/other
+transports, **120 s** on cellular. The beat only wakes the radio, so the metered
+transport uses the longer interval and the relay TTL is sized to cover it plus
+one tolerated miss. The interval is re-read each cycle; there is no extra
+connectivity callback. It never touches GPS or the location pipeline.
 
-Presence is **ephemeral** on the relay (never persisted): the 90 s TTL is short,
-and after a restart a device is reported online only once a fresh heartbeat or
-location publish arrives, so a restart can never fabricate an online state from
-stale data. The relay ages devices even without new requests (a sweeper) and
-emits `presence.updated` only on a status transition. The relay serves
-`presence`/`lastSeenAtEpochMs` in `GET /devices`; the viewer refreshes through
-that GET and may age an online device to offline locally using the 90 s TTL.
+A heartbeat failure retries from a bounded exponential backoff independent of
+the healthy cadence (**30 s → 60 s → 120 s → 240 s → 300 s**, capped at 5 min);
+a success immediately restores the network-aware cadence. A failure never waits
+another full 60 s/120 s healthy interval before retrying. The supplied cadence
+is a target, not a guarantee under Android background limits or network loss. A
+`heartbeat` must never change location freshness, coordinates, accuracy,
+provider, speed or bearing.
+
+Presence is **ephemeral** on the relay (never persisted): the 300 s TTL is a
+tolerance window, not a guarantee, and after a restart a device is reported
+online only once a fresh heartbeat or location publish arrives, so a restart can
+never fabricate an online state from stale data. The relay ages devices even
+without new requests (a sweeper every 10 s) and emits `presence.updated` only on
+a status transition. The relay serves `presence`/`lastSeenAtEpochMs` in
+`GET /devices`; the viewer refreshes through that GET and may age an online
+device to offline locally using the 300 s TTL. A client disconnected from the
+network is therefore reported offline after roughly 300–310 s.
 
 **Map synchronization (Android).** The map is refreshed by the SSE stream, not
 by periodic polling. The client subscribes, waits for `: connected`, performs an
@@ -494,6 +506,14 @@ Android keeps two fully independent flavors:
 | `prod` | `org.hearthlane` | production app (do not modify without authorization) |
 | `uat` | `org.hearthlane.uat` | `app/build/outputs/apk/uat/debug/app-uat-debug.apk` |
 
+Last known UAT installation (owner-provided, not independently verified in this
+repository): **2026-10-19**, `org.hearthlane.uat`, version `0.2.0-uat`
+(`versionCode 7`), SHA-256
+`1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`. That install
+predates the `v0.3.0` release preparation (see [Current status](#current-status)).
+Treat it as the last known install, never as proof of the currently installed
+one.
+
 ### Permanent UAT signing
 
 UAT has a dedicated, permanent signing identity stored in the private
@@ -579,12 +599,44 @@ Authorization contexts — do not confuse them:
   requires a separate, explicit authorization.
 
 - Android PROD (`org.hearthlane`) is an existing production application and must
-  not be modified or reinstalled without authorization.
-- Relay PROD has **not** been upgraded to the SSE (Phase 6) build. It must not be
-  modified without authorization, and its persistent `state.json` must be
-  protected.
-- Do not run `docker compose up`, `docker compose down`, or
-  `docker compose down -v`. Do not connect to Proxmox or any production host.
+  not be modified or reinstalled without authorization. The `v0.2.0` release was
+  published but not installed there during release publication.
+- Relay PROD runs the `v0.2.0` relay deployed at `635b5e1` (location ordering,
+  `409` rejection, SSE, device presence with the **90 s** presence TTL). It must
+  not be modified without authorization, and its persistent `state.json` must be
+  protected. It was not changed during the later UAT presence work; the 300 s-TTL
+  presence optimization is UAT-only and must not be assumed deployed to PROD.
+
+**Production access is denied by default.** The rules below separate narrowly
+scoped, explicitly authorized **read-only inspection** from production
+**modification**. Read-only inspection never authorizes a change, and a change
+never implies authorization to inspect.
+
+- **Modification** requires separate, explicit authorization. Never, without it:
+  deploy or replace a container; build an image; restart, stop, or remove a
+  container or service; change configuration; modify files (including backups
+  written on the host); modify the database or persistent state; run a
+  production migration; install an application; commit, tag, push, or release;
+  run `docker compose up`/`down`/`down -v`/`restart`/`build`, `docker stop`,
+  `docker restart`, `docker rm`, `docker tag`, or a mutating `docker exec`.
+- **Read-only inspection** is allowed only when the user explicitly authorizes,
+  for the current task, the **target host or environment**, the **inspection
+  purpose**, and the **permitted scope**. An inspection authorization is limited
+  to that task, does not carry over to unrelated operations, and never
+  authorizes the actions above. Any ambiguous or potentially mutating command
+  requires stopping and requesting approval. When authorized, permitted
+  operations are: read-only Docker metadata (`docker ps`, `docker inspect`,
+  `docker images`, `docker volume inspect`, `docker compose ls`,
+  `docker compose ps`), read-only HTTP `GET` health checks against relay
+  endpoints, limited sanitized container logs, and read-only filesystem
+  metadata (mount points, permissions).
+- **Sensitive data.** Inspection must minimize exposure and never read or
+  disclose credentials, tokens, private keys, Tailscale/tsnet secrets, precise
+  location coordinates, device identifiers, or the contents of a production
+  `state.json`. Report only counts, states, timestamps, and deployment
+  identities.
+- **Data protection.** Production data and volumes must never be modified during
+  inspection.
 - Before any authorized migration, confirm the existing Compose project,
   container and volume identity, and back up `state.json` from the persistent
   volume. Migration is a separate, explicitly approved operation.
@@ -610,6 +662,9 @@ the Internet.
   (UAT); app name `Hearthlane` / `Hearthlane UAT`.
 - **Versioning**: `versionCode` is a strictly increasing positive integer;
   `versionName` follows semantic versioning.
+- **Current release preparation**: `v0.3.0` (`versionName 0.3.0`,
+  `versionCode 8`; UAT `0.3.0-uat`). The preparation is uncommitted and not yet
+  tagged, published, deployed, or installed.
 - **Signing**: PROD uses credentials read from Gradle properties or environment
   variables (`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
   `RELEASE_KEY_PASSWORD`); no PROD keystore or secret is committed. Google Play
@@ -634,9 +689,10 @@ the Internet.
 
 ## Troubleshooting
 
-- **Relay SSE unavailable in production**: the current production Relay does not
-  serve `GET /events`. The SSE-only Android map is compatible only with the
-  updated (UAT) relay; do not restore periodic polling as a workaround.
+- **Relay SSE in production**: the production Relay at `635b5e1` serves
+  `GET /events`, but the production Android app was not updated to the SSE
+  build. Only the UAT/newer Android build uses the SSE-only map; do not restore
+  periodic polling as a workaround.
 - **`tsnet.Start()` fails with `netlinkrib: permission denied`**: use the patched
   Go toolchain described in [Tailscale networking](#tailscale-networking).
 - **Cleartext HTTP**: the Android manifest allows cleartext because the LAN and
@@ -649,21 +705,49 @@ the Internet.
 
 ## Current status
 
-- **Android PROD**: existing production application, unchanged.
+- **Android PROD**: existing production application, unchanged. The `v0.2.0`
+  release was published but not installed on the production device during
+  release publication.
 - **Android UAT**: Phase 6 SSE installed and functioning; map synchronization
-  validated. Physical movement / Follow Mode validation is still pending. The
-  device-presence work (30 s heartbeat, 90 s online/offline TTL, SSE
-  `presence.updated`, Online/Offline card) is implemented and validated but not
-  yet installed — it requires the presence-capable relay first.
+  validated. Physical movement publishing is validated (driving tests); Follow
+  Mode physical validation remains pending. The device-presence optimization
+  (network-aware heartbeat — 60 s on Wi-Fi/other, 120 s on cellular — 300 s
+  online/offline TTL, SSE `presence.updated`, Online/Offline card) is included
+  in the uncommitted `v0.3.0` release preparation (`versionName 0.3.0`,
+  `versionCode 8`; UAT `0.3.0-uat`). It is owner-reported as validated in UAT
+  over the local DNS/relay path, with no Tailscale fallback observed; that
+  result is owner-provided and not independently re-verified here. The last
+  known UAT installation was 2026-10-19 (`org.hearthlane.uat`, version
+  `0.2.0-uat`, versionCode 7, SHA-256
+  `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`); the
+  current installed build is **not verified**, and the `v0.3.0` build must not
+  be assumed present on the device. Deploying the `v0.3.0` relay change to an
+  environment that still runs the 90 s presence TTL would flap the 120 s
+  cellular cadence; the UAT relay was reported to run the 300 s TTL, while PROD
+  does not.
 - **Relay UAT**: Phase 6 SSE deployed and validated (`GET /events`, keepalives,
   and `location.updated` verified; Android UAT SSE synchronization works).
   Device-presence support (`PUT /devices/{id}/presence`, `presence.updated`,
-  `presence`/`lastSeenAtEpochMs` in `GET /devices`) is implemented and validated
-  but **not deployed**; rollout must deploy Relay UAT before installing the new
-  Android UAT.
-- **Relay PROD**: not yet upgraded to Phase 6.
+  `presence`/`lastSeenAtEpochMs` in `GET /devices`) is deployed. The 300 s-TTL
+  presence optimization used by the 60 s/120 s heartbeat cadence was deployed to
+  UAT and validated by the owner (local DNS/relay behavior, no observed
+  Tailscale fallback). This is owner-provided and **not independently verified**
+  by the repository; do not infer it from source alone.
+- **Relay PROD**: runs the `v0.2.0` relay deployed at `635b5e1` (ordering,
+  `409`, SSE, presence with the 90 s TTL). It was not changed during the later
+  UAT presence work, and the 300 s-TTL presence optimization was **not**
+  deployed to PROD.
+- **v0.3.0 release preparation**: `versionName 0.3.0`, `versionCode 8` (UAT
+  `0.3.0-uat`), incorporating the presence cadence/TTL optimization, Android
+  log redaction, and the existing development `Dockerfile`/`compose.yaml`
+  changes as-is. It is uncommitted and has not been tagged, published,
+  deployed, or installed.
 
-UAT validation is not production deployment. Do not confuse the two.
+The `v0.2.0` Relay PROD rollout (`635b5e1`) predates the UAT presence
+optimization; the timelines are distinct. UAT validation is not production
+deployment, and owner-reported UAT validation is not independent verification.
+Battery/radio measurement (including the 60-minute observation) remains pending
+and is tracked as `PR-03` in `docs/BACKLOG.md`.
 
 ## License
 

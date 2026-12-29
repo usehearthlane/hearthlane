@@ -169,7 +169,7 @@ class RelayConnectionController internal constructor(
         probeInFlight = true
         _connecting.value = true
         val baseUrl = settings.relayBaseUrl.value
-        Log.i(TAG, "relay probe requested (reason=${reason.name}, baseUrl=$baseUrl)")
+        Log.i(TAG, "relay probe requested (reason=${reason.name})")
         probeJob?.cancel()
         probeJob = scope.launch {
             val startedAt = clockMs()
@@ -184,7 +184,7 @@ class RelayConnectionController internal constructor(
                 } else {
                     (result as? RelayConnection.Failed)?.let {
                         _lastError.value = it.error
-                        Log.w(TAG, "relay probe failed: ${it.error}")
+                        Log.w(TAG, "relay probe failed")
                     }
                 }
                 _connection.value = result
