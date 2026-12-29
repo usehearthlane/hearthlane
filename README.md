@@ -510,7 +510,7 @@ Last known UAT installation (owner-provided, not independently verified in this
 repository): **2026-10-19**, `org.hearthlane.uat`, version `0.2.0-uat`
 (`versionCode 7`), SHA-256
 `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`. That install
-predates the `v0.3.0` release preparation (see [Current status](#current-status)).
+predates the `v0.3.0` release (see [Current status](#current-status)).
 Treat it as the last known install, never as proof of the currently installed
 one.
 
@@ -662,9 +662,14 @@ the Internet.
   (UAT); app name `Hearthlane` / `Hearthlane UAT`.
 - **Versioning**: `versionCode` is a strictly increasing positive integer;
   `versionName` follows semantic versioning.
-- **Current release preparation**: `v0.3.0` (`versionName 0.3.0`,
-  `versionCode 8`; UAT `0.3.0-uat`). The preparation is uncommitted and not yet
-  tagged, published, deployed, or installed.
+- **Current release**: `v0.3.0` (`versionName 0.3.0`, `versionCode 8`; UAT
+  `0.3.0-uat`), published 2026-12-29 as GitHub Release `v0.3.0` from tag
+  `v0.3.0` (commit `039ff12bfc5873949ddea2636660f5b9261822c4`). The signed PROD
+  APK is `Hearthlane-0.3.0.apk` (SHA-256
+  `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`).
+  Publication does not deploy the Relay or install the app; those remain
+  owner-operated, and Relay 0.3.0 (300 s TTL) is required before installing this
+  client.
 - **Signing**: PROD uses credentials read from Gradle properties or environment
   variables (`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
   `RELEASE_KEY_PASSWORD`); no PROD keystore or secret is committed. Google Play
@@ -705,20 +710,20 @@ the Internet.
 
 ## Current status
 
-- **Android PROD**: existing production application, unchanged. The `v0.2.0`
-  release was published but not installed on the production device during
-  release publication.
+- **Android PROD**: existing production application, unchanged. Neither the
+  `v0.2.0` nor the `v0.3.0` release was installed on the production device
+  during release publication; Android updates remain owner-operated.
 - **Android UAT**: Phase 6 SSE installed and functioning; map synchronization
   validated. Physical movement publishing is validated (driving tests); Follow
   Mode physical validation remains pending. The device-presence optimization
   (network-aware heartbeat — 60 s on Wi-Fi/other, 120 s on cellular — 300 s
   online/offline TTL, SSE `presence.updated`, Online/Offline card) is included
-  in the uncommitted `v0.3.0` release preparation (`versionName 0.3.0`,
-  `versionCode 8`; UAT `0.3.0-uat`). It is owner-reported as validated in UAT
-  over the local DNS/relay path, with no Tailscale fallback observed; that
-  result is owner-provided and not independently re-verified here. The last
-  known UAT installation was 2026-10-19 (`org.hearthlane.uat`, version
-  `0.2.0-uat`, versionCode 7, SHA-256
+  in the published `v0.3.0` release (`versionName 0.3.0`, `versionCode 8`; UAT
+  `0.3.0-uat`). It is owner-reported as validated in UAT over the local
+  DNS/relay path, with no Tailscale fallback observed; that result is
+  owner-provided and not independently re-verified here. The last known UAT
+  installation was 2026-10-19 (`org.hearthlane.uat`, version `0.2.0-uat`,
+  versionCode 7, SHA-256
   `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`); the
   current installed build is **not verified**, and the `v0.3.0` build must not
   be assumed present on the device. Deploying the `v0.3.0` relay change to an
@@ -736,12 +741,18 @@ the Internet.
 - **Relay PROD**: runs the `v0.2.0` relay deployed at `635b5e1` (ordering,
   `409`, SSE, presence with the 90 s TTL). It was not changed during the later
   UAT presence work, and the 300 s-TTL presence optimization was **not**
-  deployed to PROD.
-- **v0.3.0 release preparation**: `versionName 0.3.0`, `versionCode 8` (UAT
-  `0.3.0-uat`), incorporating the presence cadence/TTL optimization, Android
-  log redaction, and the existing development `Dockerfile`/`compose.yaml`
-  changes as-is. It is uncommitted and has not been tagged, published,
-  deployed, or installed.
+  deployed to PROD. Relay PROD deployment of `v0.3.0` remains owner-operated.
+- **v0.3.0 release**: published 2026-12-29 as GitHub Release `v0.3.0` from tag
+  `v0.3.0` (commit `039ff12bfc5873949ddea2636660f5b9261822c4`),
+  `versionName 0.3.0`, `versionCode 8` (UAT `0.3.0-uat`), incorporating the
+  presence cadence/TTL optimization, Android log redaction, and the existing
+  development `Dockerfile`/`compose.yaml` changes as-is. The signed PROD APK
+  `Hearthlane-0.3.0.apk` has SHA-256
+  `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`; the
+  release also includes `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SOURCE.md`, and
+  `SHA256SUMS.txt`. Relay UAT/PROD deployment and Android installation remain
+  owner-operated; Relay 0.3.0 (300 s TTL) must be deployed before installing
+  the Android 0.3.0 client.
 
 The `v0.2.0` Relay PROD rollout (`635b5e1`) predates the UAT presence
 optimization; the timelines are distinct. UAT validation is not production

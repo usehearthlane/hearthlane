@@ -12,11 +12,11 @@ approve, schedule or implement any item.
 
 ## 1. Purpose and scope
 
-- Reconcile the recovered backlog audit with the verified `v0.2.0`
-  implementation and deployment status.
-- Distinguish the committed `v0.2.0` baseline from local uncommitted work-in-
-  progress and from owner-reported UAT validation that is not independently
-  verified in the repository.
+- Reconcile the recovered backlog audit with the verified `v0.2.0` and
+  published `v0.3.0` implementation and release status.
+- Distinguish the released `v0.2.0` baseline from the `v0.3.0` release and from
+  owner-reported UAT validation that is not independently verified in the
+  repository.
 - Preserve every recovered item with a stable ID and full traceability.
 - Separate what is implemented, tested, physically validated, deployed to UAT,
   deployed to production, released, and confirmed installed by the user.
@@ -65,25 +65,32 @@ away, or closed silently.
 
 ## 2. Current release baseline
 
-- **Last published release:** `v0.2.0` (`versionCode 7`, `versionName 0.2.0`).
-- **Release preparation (working tree, uncommitted):** `v0.3.0`
-  (`versionCode 8`, `versionName 0.3.0`; UAT `0.3.0-uat`). It incorporates the
-  presence cadence/TTL optimization, Android log redaction, and the existing
-  local `Dockerfile`/`compose.yaml` development-environment diffs as-is. It is
-  not yet committed, tagged, published, deployed, or installed.
-- **Repository HEAD at this reconciliation:** `f4b9c85` on `main` — two commits
-  after the `v0.2.0` release commit: `3e82f23` (this backlog) and `f4b9c85`
-  (`.gitignore` for `dist/` build output). Android Gradle now declares
-  `versionName 0.3.0` / `versionCode 8`.
-- **Presence optimization (in the v0.3.0 preparation):** the working tree
-  contains local, uncommitted changes to the presence cadence and TTL: 60 s
-  heartbeats on Wi-Fi/other, 120 s on cellular, a 30/60/120/240/300 s retry
-  backoff, and a 300 s Relay/client offline TTL. These changes are **not** part
-  of the `v0.2.0` baseline and are not committed. Location acquisition and
-  publishing policy are unchanged by this work.
-- **Log redaction (in the v0.3.0 preparation):** Android connection logs no
-  longer include base URLs, probe error text, or exception messages; they keep
-  only transport/reason labels and exception class names. This does not change
+- **Current release:** `v0.3.0` (`versionCode 8`, `versionName 0.3.0`; UAT
+  `0.3.0-uat`), published 2026-12-29.
+- **Release commit:** `039ff12bfc5873949ddea2636660f5b9261822c4`
+  (`chore: release Hearthlane 0.3.0`). Annotated tag `v0.3.0` points to this
+  commit.
+- **GitHub Release:** `Hearthlane 0.3.0` published with the signed PROD APK
+  `Hearthlane-0.3.0.apk` (SHA-256
+  `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`), plus
+  `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SOURCE.md`, and `SHA256SUMS.txt`.
+  Release publication did not deploy the Relay or install the Android app;
+  Relay deployment and Android app updates remain owner-operated.
+- **Relay prerequisite:** Relay 0.3.0 (300 s presence TTL, from the same release
+  commit) must be deployed before installing Android 0.3.0. The deployed PROD
+  Relay is still the `v0.2.0` build with the 90 s TTL; its update remains
+  owner-operated and pending.
+- **Repository history:** `v0.3.0` builds on `f4b9c85` on `main` (`3e82f23`
+  backlog, `f4b9c85` `.gitignore`), which followed the `v0.2.0` release commit
+  `635b5e1`.
+- **Presence optimization (released in v0.3.0):** 60 s heartbeats on
+  Wi-Fi/other, 120 s on cellular, a 30/60/120/240/300 s retry backoff, and a
+  300 s Relay/client offline TTL. These changes are **not** part of the
+  `v0.2.0` baseline. Location acquisition and publishing policy are unchanged
+  by this work.
+- **Log redaction (released in v0.3.0):** Android connection logs no longer
+  include base URLs, probe error text, or exception messages; they keep only
+  transport/reason labels and exception class names. This does not change
   connectivity behavior or the location policy.
 - **Owner-reported UAT validation:** the presence optimization above was
   implemented and validated in UAT over the local DNS/relay path, with no
@@ -92,11 +99,13 @@ away, or closed silently.
   `org.hearthlane.uat`, version `0.2.0-uat` (`versionCode 7`), SHA-256
   `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`; that
   install predates `v0.3.0`, and the current installed build is not verified.
-- **Release commit:** `635b5e11a18d6a4af081d7723b3a9a163d6ece40`
+- **Previous release commit (`v0.2.0`):**
+  `635b5e11a18d6a4af081d7723b3a9a163d6ece40`
   (`chore: prepare Hearthlane 0.2.0 release`).
-- **GitHub Release:** `Hearthlane 0.2.0` published; signed production APK
-  uploaded and verified against its SHA-256 checksum. Production installation on
-  the user's device was **not** performed during release publication.
+- **Previous GitHub Release (`v0.2.0`):** `Hearthlane 0.2.0` published; signed
+  production APK uploaded and verified against its SHA-256 checksum. Production
+  installation on the user's device was **not** performed during release
+  publication.
 - **Relay production:** migrated to the monorepo and deployed on Proxmox
   **CT 113** at commit `635b5e1` (the `v0.2.0` rollout). Includes location
   timestamp ordering, HTTP `409` rejection of stale updates, SSE, device
@@ -114,8 +123,8 @@ away, or closed silently.
 - **Device presence (baseline build):** implemented and physically tested;
   Online → Offline → Online transitions verified. Presence is ephemeral and
   independent of location. The later 60 s/120 s cadence and 300 s TTL
-  optimization is in the uncommitted `v0.3.0` release preparation described
-  above, not part of this baseline.
+  optimization is released in `v0.3.0` (described above), not part of this
+  baseline.
 - **Live View:** player lifecycle corrected so scrolling the event list does not
   reload/recreate/reconnect the stream; physically validated.
 - **Supporting commits:** `d600e96` (device presence + movement-only location),
@@ -181,9 +190,9 @@ Counts in later sections are authoritative; this table is a navigational
 summary. `RJ` items are closed by decision (see section 14) and `UC` items are
 being resolved by this reconciliation. `BG` completion is per-dimension:
 `BG-02` is complete for source and physical validation on the baseline, but its
-current installation is `NOT_CONFIRMED`; the presence optimization is in the
-uncommitted `v0.3.0` preparation (`versionCode 8`) and is owner-reported rather
-than independently verified (section 15).
+current installation is `NOT_CONFIRMED`; the presence optimization is released
+in `v0.3.0` (`versionCode 8`) and is owner-reported rather than independently
+verified (section 15).
 
 ---
 
@@ -1042,8 +1051,8 @@ Acknowledged as implemented/validated/deployed/released per the verified
 
 | ID | Item | Source | UAT | Prod | Released | Installed |
 |---|---|---|---|---|---|---|
-| `BG-01` | Relay presence publish/validate | `IMPLEMENTED` | `DEPLOYED` (baseline; 300 s optimization owner-reported) | `DEPLOYED` at `635b5e1` with the 90 s TTL | `RELEASED` (baseline); 300 s optimization `NOT_RELEASED` (v0.3.0 prepared) | `N/A` |
-| `BG-02` | Android presence heartbeat/deployment | `IMPLEMENTED` (baseline committed; optimization in v0.3.0 preparation, uncommitted) | `DEPLOYED`; owner-reported validation | `NOT_DEPLOYED` | `NOT_RELEASED` (v0.3.0 prepared, `versionCode 8`) | **last known 2026-10-19** (`0.2.0-uat`/7); current `NOT_CONFIRMED` |
+| `BG-01` | Relay presence publish/validate | `IMPLEMENTED` | `DEPLOYED` (baseline; 300 s optimization owner-reported) | `DEPLOYED` at `635b5e1` with the 90 s TTL | `RELEASED` (baseline and v0.3.0) | `N/A` |
+| `BG-02` | Android presence heartbeat/deployment | `IMPLEMENTED` (baseline committed; optimization released in v0.3.0) | `DEPLOYED`; owner-reported validation | `NOT_DEPLOYED` | `RELEASED` (v0.3.0, `versionCode 8`) | **last known 2026-10-19** (`0.2.0-uat`/7); current `NOT_CONFIRMED` |
 | `BG-03` | Relay PROD upgrade to monorepo | `IMPLEMENTED` | `N/A` (separate host) | `DEPLOYED` at `635b5e1`; no recorded change since | `RELEASED` | `N/A` |
 | `BG-04` | Movement publishing physical validation | `IMPLEMENTED` | `DEPLOYED` | Android PROD unchanged | `RELEASED` | `CONFIRMED` (UAT device); production `NOT_CONFIRMED` |
 | `BG-05` | SSE physical validation over Tailscale/NPM | `IMPLEMENTED` | `DEPLOYED` and validated | Relay `DEPLOYED`; Android PROD not updated | `RELEASED` | `CONFIRMED` (UAT device); production `NOT_CONFIRMED` |
@@ -1062,16 +1071,21 @@ Reconciliation notes:
   `org.hearthlane.uat`, version `0.2.0-uat` (`versionCode 7`), SHA-256
   `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`. This is
   **last known, not current** — the installed build was not inspected. That
-  install predates the `v0.3.0` preparation (`versionCode 8`); the recorded digest
-  identifies only the 2026-10-19 artifact, not the `v0.3.0` build or the current
-  installation. The artifact validated in UAT is not tied to a commit, so the
-  uncommitted `v0.3.0` working tree cannot be assumed byte-identical to it.
-- **Release preparation.** `v0.3.0` (`versionName 0.3.0`, `versionCode 8`; UAT
-  `0.3.0-uat`) is prepared in the working tree with the presence cadence/TTL
-  optimization, Android log redaction, and the existing local
-  `Dockerfile`/`compose.yaml` development-environment diffs as-is. It is not
-  committed, tagged, published, deployed, or installed. The `.opencode/`
-  working-tree changes are not part of the release preparation.
+  install predates the `v0.3.0` release (`versionCode 8`); the recorded digest
+  identifies only the 2026-10-19 artifact, not the released `v0.3.0` build or the
+  current installation. The artifact validated in UAT is not tied to a commit,
+  so the released `v0.3.0` build cannot be assumed byte-identical to it.
+- **Release.** `v0.3.0` (`versionName 0.3.0`, `versionCode 8`; UAT
+  `0.3.0-uat`) was published on 2026-12-29 as GitHub Release `v0.3.0` from tag
+  `v0.3.0` at commit `039ff12bfc5873949ddea2636660f5b9261822c4`. The signed PROD
+  APK is `Hearthlane-0.3.0.apk` (SHA-256
+  `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`), with
+  `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SOURCE.md`, and `SHA256SUMS.txt`. The
+  release includes the presence cadence/TTL optimization, Android log redaction,
+  and the existing `Dockerfile`/`compose.yaml` development-environment diffs
+  as-is. Relay deployment and Android installation remain owner-operated; Relay
+  0.3.0 (300 s TTL) must be deployed before installing Android 0.3.0. The
+  `.opencode/` working-tree changes are not part of the release.
 - **Movement vs Follow Mode.** Physical movement publishing is validated. Follow
   Mode physical validation is **not** evidenced and remains pending.
 - **Battery.** The 60-minute battery observation is not known to have been
@@ -1099,10 +1113,10 @@ Reconciliation notes:
   unvalidated on a physical device.
 - Device presence (baseline build): Online → Offline → Online verified;
   ephemeral, independent of location.
-- Presence optimization (in the uncommitted v0.3.0 preparation): 60 s
-  Wi-Fi/other, 120 s cellular, 30/60/120/240/300 s retry backoff, 300 s
-  Relay/client TTL. Owner-reported UAT validation only (see notes above); not
-  committed, released, or confirmed installed.
+- Presence optimization (released in v0.3.0): 60 s Wi-Fi/other, 120 s
+  cellular, 30/60/120/240/300 s retry backoff, 300 s Relay/client TTL.
+  Owner-reported UAT validation only (see notes above); released, not confirmed
+  installed.
 - Live View player lifecycle fix (`3dcdc80`): scrolling events no longer reloads
   the stream; physically validated.
 
@@ -1163,10 +1177,10 @@ Proposals only; subject to review and approval.
 Owner priority: battery use and fatal user-facing errors. CI and broad telemetry
 are **not** v0.3.0 priorities.
 
-**Release preparation note:** the uncommitted `v0.3.0` preparation
-(`versionCode 8`) packages the presence cadence/TTL optimization and Android log
-redaction. The items below remain proposals/open and are not part of that
-preparation unless implemented separately.
+**Release note:** `v0.3.0` (published 2026-12-29, `versionCode 8`) packages the
+presence cadence/TTL optimization, Android log redaction, and the existing
+development `Dockerfile`/`compose.yaml` changes as-is. The items below remain
+proposals/open and are not part of that release unless implemented separately.
 
 - **Approved decisions (section 18):** Relay device lifecycle — `KB-01`
   (registration/presence separation; `TD-01`), `OBS-07` (`GET /health`, a
@@ -1286,12 +1300,14 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 
 ### Verified reconciliation sources
 
+- GitHub Release `v0.3.0` metadata and assets.
+- `dist/hearthlane-0.3.0/SOURCE.md`, `SHA256SUMS.txt`.
+- Release commit `039ff12bfc5873949ddea2636660f5b9261822c4` and annotated tag
+  `v0.3.0`.
 - GitHub Release `v0.2.0` metadata and assets.
 - `dist/hearthlane-0.2.0/SOURCE.md`, `SHA256SUMS.txt`.
 - Deployment commit `635b5e11a18d6a4af081d7723b3a9a163d6ece40`.
-- Repository commit history (branch `main`, HEAD `f4b9c85`).
-- Working tree at the `v0.3.0` release preparation (`versionName 0.3.0`,
-  `versionCode 8`), including the uncommitted Android/Relay changes.
+- Repository commit history (branch `main`).
 - Owner-provided UAT/release facts supplied for this reconciliation: UAT
   validation of the presence optimization over the local DNS/relay path (no
   observed Tailscale fallback), the last known UAT install (2026-10-19,
@@ -1321,6 +1337,7 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 
 | Commit | Subject |
 |---|---|
+| `039ff12` | chore: release Hearthlane 0.3.0 |
 | `f4b9c85` | chore: ignore dist/ build output |
 | `3e82f23` | docs: add reconciled v0.3.0 backlog |
 | `635b5e1` | chore: prepare Hearthlane 0.2.0 release |
@@ -1347,47 +1364,57 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 ## 21. Files changed
 
 - `docs/BACKLOG.md` (initial reconciliation; later UAT/release reconciliation;
-  `v0.3.0` release-preparation status and metadata).
-- `README.md` (`v0.3.0` release-preparation status and metadata).
+  `v0.3.0` release status and artifact metadata).
+- `README.md` (`v0.3.0` release status and artifact metadata).
 - `apps/android/app/build.gradle.kts` (`versionCode 8`, `versionName 0.3.0`).
 - `apps/android/THIRD_PARTY_NOTICES.md` (release version heading `0.3.0`).
-- Android and Relay source/tests included in the `v0.3.0` preparation
+- Android and Relay source/tests included in the `v0.3.0` release
   (presence cadence/TTL, log redaction).
 - `Dockerfile` and `compose.yaml` (existing working-tree development-environment
-  diffs included as-is; not edited by this preparation).
+  diffs included as-is; not edited by the release preparation).
 
-The `.opencode/` working-tree changes are not part of the `v0.3.0` preparation.
-`AGENTS.md` was not modified by the preparation.
+The `.opencode/` working-tree changes are not part of the `v0.3.0` release.
+`AGENTS.md` was not modified by the release preparation.
 
 ---
 
-## 22. v0.3.0 release preparation (working tree, uncommitted)
+## 22. v0.3.0 release (published)
 
 - **Version metadata:** `versionName 0.3.0`, `versionCode 8`; UAT suffix
   `-uat` (`0.3.0-uat`).
+- **Release identity:** annotated tag `v0.3.0` at commit
+  `039ff12bfc5873949ddea2636660f5b9261822c4`; GitHub Release
+  <https://github.com/usehearthlane/hearthlane/releases/tag/v0.3.0> published
+  2026-12-29.
+- **Release artifact:** `Hearthlane-0.3.0.apk` built from the tagged source,
+  package `org.hearthlane`, `versionCode 8`, `versionName 0.3.0`, signed with
+  the permanent PROD identity (APK Signature Scheme v2 verified), SHA-256
+  `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`. The
+  release also publishes `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SOURCE.md`, and
+  `SHA256SUMS.txt`.
 - **Included application changes:** network-aware presence heartbeat (60 s
   Wi-Fi/other, 120 s cellular) with decoupled 30/60/120/240/300 s retry
   backoff; Relay/client presence offline TTL of 300 s; Android log redaction
   (no base URLs, error text, or exception messages in connection logs).
 - **Included development-environment changes:** existing local `Dockerfile` and
-  `compose.yaml` diffs, kept exactly as currently configured. Compose runtime
-  validation (`docker compose config`/build/service launch) was unavailable in
-  this workspace because Docker CLI and the sibling `../docker-ai-agents` path
-  are unavailable; this is not recorded as a failure. Remote Compose alone was
-  not treated as evidence that the owner's local workspace configuration is
-  broken.
+  `compose.yaml` diffs, kept exactly as configured. Compose runtime validation
+  (`docker compose config`/build/service launch) was unavailable in this
+  workspace because Docker CLI and the sibling `../docker-ai-agents` path are
+  unavailable; this is not recorded as a failure. Remote Compose alone was not
+  treated as evidence that the owner's local workspace configuration is broken.
 - **Unchanged:** location acquisition/publishing policy; Relay HTTP/SSE
   contract; PROD deployment.
 - **Excluded:** `.opencode/` working-tree changes.
-- **Status:** not committed, staged, tagged, published, deployed, or installed.
-  The last known UAT installation remains the 2026-10-19 `0.2.0-uat`
-  (`versionCode 7`) with SHA-256
+- **Deployment status:** publication is complete; no Relay deployment or Android
+  installation was performed by the release process. Relay UAT/PROD deployment
+  and Android app updates remain owner-operated. Relay 0.3.0 (300 s TTL) must be
+  deployed before installing Android 0.3.0; PROD Relay remains on `v0.2.0`
+  (90 s TTL).
+- **Remaining steps:** owner-operated Relay deployment (300 s TTL) and Android
+  app update. The last known UAT installation remains the 2026-10-19
+  `0.2.0-uat` (`versionCode 7`) with SHA-256
   `1ba9b8bb42a66dadb75177a0ba24c240effa8b4255446da3eee4fe7a1f294e61`; the
   `v0.3.0` build is not assumed installed.
-- **Remaining release steps:** review the diff; commit; build signed release
-  artifacts; compute and record their digests; publish the GitHub Release
-  `v0.3.0`; deploy Relay UAT/PROD and install Android builds only under their
-  separate authorizations.
 
 ---
 
@@ -1411,3 +1438,9 @@ The `.opencode/` working-tree changes are not part of the `v0.3.0` preparation.
   `../docker-ai-agents` path unavailable); not counted as a failure.
 - **Signing:** `:app:verifyUatSigning` ran and passed; the UAT APK was verified
   as signed with the permanent UAT keystore.
+- **Release artifact:** a clean checkout of tag `v0.3.0` built
+  `:app:assembleProdRelease` with the configured PROD signing inputs. Package
+  metadata confirmed `org.hearthlane`, `versionCode 8`, `versionName 0.3.0`;
+  `apksigner verify` passed (APK Signature Scheme v2, signer certificate SHA-256
+  `d64ab2b78b836bfbc1722b48b194081da5c9ee04fe81e21836aa613fb021a5a6`). APK
+  SHA-256: `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`.
