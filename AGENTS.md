@@ -58,6 +58,11 @@ instructions. Do not duplicate prose between them.
   operations.
 - Never rewrite the history of the source repositories.
 - Never create release tags automatically.
+- When closing a version, update `README.md` and `docs/BACKLOG.md` to reflect the
+  included scope and the actual tag, release/publication, deployment, and
+  installation status as applicable. Update them as each separate step
+  completes so they never present a source tag as a published APK or release,
+  or claim a deployment or installation that has not occurred.
 - Keep unrelated pending working-tree changes unstaged unless explicitly asked
   otherwise.
 
