@@ -1,13 +1,13 @@
 # Third-Party Notices
 
-Hearthlane 0.3.0
+Hearthlane 0.3.1
 
 Hearthlane is licensed under the GNU General Public License, version 3
 (GPL-3.0-only). The complete license text is available in the
 [LICENSE](LICENSE) file at the root of this repository.
 
 This document lists the third-party components that are actually distributed
-with the Hearthlane 0.3.0 application (APK/AAB): Android/JVM libraries packaged
+with the Hearthlane 0.3.1 application (APK/AAB): Android/JVM libraries packaged
 in the APK/AAB and Go components embedded in the native library `libgojni.so`.
 License texts are reproduced verbatim from each component's LICENSE, COPYING or
 PATENTS file as shipped by the upstream project. No notice or copyright line is

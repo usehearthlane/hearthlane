@@ -92,6 +92,66 @@ class PresenceHeartbeatTest {
     }
 
     @Test
+    fun `a pre-registration 404 keeps the healthy cadence without success or failure events`() = runTest {
+        val attempts = mutableListOf<Long>()
+        val beats = mutableListOf<Long>()
+        val misses = mutableListOf<Long>()
+        var failures = 0
+        val hb = heartbeat(
+            scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
+            publish = { attempts += testScheduler.currentTime; 404 },
+            intervalMs = { PresenceIntervalPolicy.CELLULAR_INTERVAL_MS },
+            onBeat = { beats += it },
+            onMiss = { misses += it },
+            onFailure = { failures++ },
+        )
+        hb.start()
+
+        advanceTimeBy(120_000L); runCurrent()
+        advanceTimeBy(120_000L); runCurrent()
+
+        assertEquals(listOf(120_000L, 240_000L), attempts)
+        assertTrue("a pre-registration 404 is not a success event", beats.isEmpty())
+        assertTrue("a pre-registration 404 is not a failure event", misses.isEmpty())
+        assertEquals("a pre-registration 404 must not trigger onFailure", 0, failures)
+        hb.stop()
+    }
+
+    @Test
+    fun `a pre-registration 404 after a failure restores the healthy cadence`() = runTest {
+        val attempts = mutableListOf<Long>()
+        val beats = mutableListOf<Long>()
+        val misses = mutableListOf<Long>()
+        var failures = 0
+        var failing = true
+        val hb = heartbeat(
+            scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
+            publish = {
+                attempts += testScheduler.currentTime
+                if (failing) throw IOException("relay unreachable") else 404
+            },
+            intervalMs = { PresenceIntervalPolicy.CELLULAR_INTERVAL_MS },
+            onBeat = { beats += it },
+            onMiss = { misses += it },
+            onFailure = { failures++ },
+        )
+        hb.start()
+
+        advanceTimeBy(120_000L); runCurrent() // failure -> retry in 60 s
+        failing = false
+        advanceTimeBy(60_000L); runCurrent()  // pre-registration 404 -> healthy 120 s
+        advanceTimeBy(120_000L); runCurrent() // next normal heartbeat
+
+        assertEquals(listOf(120_000L, 180_000L, 300_000L), attempts)
+        assertEquals(listOf(120_000L), misses)
+        assertTrue("a pre-registration 404 is not a success event", beats.isEmpty())
+        assertEquals("only the real failure triggers onFailure", 1, failures)
+        hb.stop()
+    }
+
+    @Test
     fun `a failure retries from the backoff, not another healthy interval`() = runTest {
         val misses = mutableListOf<Long>()
         val hb = heartbeat(

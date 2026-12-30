@@ -58,6 +58,9 @@ import org.hearthlane.core.frigate.LiveQualityMode
 /** Compose test tag anchoring the auto-play switch for UI tests. */
 internal const val AUTOPLAY_TOGGLE_TAG = "autoplay_toggle"
 
+/** Compose test tag anchoring the opt-in automatic updates switch. */
+internal const val AUTOMATIC_UPDATES_TOGGLE_TAG = "automatic_updates_toggle"
+
 /**
  * Product-oriented Settings screen.
  *
@@ -146,6 +149,25 @@ fun SettingsScreen(
                 value = stringResource(liveQualityLabel(state.liveQualityMode)),
                 onClick = { showLiveQualityDialog = true },
             )
+
+            if (state.updatesEnabled) {
+                SettingsDivider()
+
+                // -- Updates section (PROD only) --
+                SettingsSectionHeader(stringResource(R.string.settings_section_updates))
+                SettingsSwitchRow(
+                    title = stringResource(R.string.settings_automatic_updates),
+                    checked = state.automaticUpdates,
+                    onCheckedChange = controller::setAutomaticUpdates,
+                    testTag = AUTOMATIC_UPDATES_TOGGLE_TAG,
+                )
+                Text(
+                    text = stringResource(R.string.settings_automatic_updates_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                )
+            }
 
             SettingsDivider()
 

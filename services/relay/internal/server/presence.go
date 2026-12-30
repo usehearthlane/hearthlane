@@ -5,24 +5,23 @@ import (
 	"time"
 )
 
-// Presence statuses reported to viewers. Unknown means the relay currently has
-// no last-seen evidence for the device (for example after a relay restart, or
-// before the device's first qualifying communication in this process).
+// Presence statuses reported to viewers. Presence is two-state: a registered
+// device without fresh qualifying activity is offline, including after a relay
+// restart and before its first activity in this process.
 const (
 	presenceOnline  = "online"
 	presenceOffline = "offline"
-	presenceUnknown = "unknown"
 )
 
 // Presence is the ephemeral device-presence tracker.
 //
 // Presence is deliberately NOT persisted:
-//   - the online/offline TTL is short (90 s), so a missed persist would both be
+//   - the online/offline TTL is short, so a missed persist would both be
 //     pointless and outlive its usefulness;
 //   - after a relay restart a device is only reported online once fresh
 //     qualifying communication arrives (a heartbeat or an accepted location
 //     publish), so a restart can never fabricate an online state from stale
-//     data;
+//     data; a registered device with no fresh activity is offline;
 //   - keeping it out of the persisted Device/state means heartbeats never
 //     trigger a state-file write.
 //
@@ -32,8 +31,8 @@ const (
 //
 // SSE deduplication: [emittedOnline] records the last transition polarity that
 // was announced per device, so redundant status events are never published.
-// The reported status is always derived from lastSeen + the TTL; the tracker
-// only decides whether that status is new.
+// The reported status is always derived from lastSeen + the TTL; expired
+// entries are deleted by Sweep and announced once as online→offline.
 type Presence struct {
 	mu sync.Mutex
 
@@ -56,78 +55,76 @@ func NewPresence(now func() time.Time, ttl time.Duration) *Presence {
 }
 
 // Status returns the current presence status for [deviceID]: [presenceOnline]
-// when a qualifying communication happened within the TTL, [presenceOffline]
-// when the last qualifying communication aged beyond the TTL, and
-// [presenceUnknown] when there is no last-seen evidence at all.
+// when a qualifying communication happened within the TTL, or [presenceOffline]
+// when there is no fresh qualifying activity (including no tracker entry at all,
+// for example after a relay restart).
 func (p *Presence) Status(deviceID string) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.statusLocked(deviceID, p.now())
+	status, _ := p.StatusAndLastSeen(deviceID)
+	return status
 }
 
-func (p *Presence) statusLocked(deviceID string, now time.Time) string {
+// StatusAndLastSeen returns a consistent presence snapshot for [deviceID] under
+// one lock. lastSeenEpochMs is zero when the device is offline or has no fresh
+// qualifying activity, so a viewer never sees stale last-seen data attached to
+// an offline status.
+func (p *Presence) StatusAndLastSeen(deviceID string) (string, int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
 	last, ok := p.lastSeen[deviceID]
-	if !ok {
-		return presenceUnknown
+	if !ok || now.Sub(last) > p.ttl {
+		return presenceOffline, 0
 	}
-	if now.Sub(last) <= p.ttl {
-		return presenceOnline
-	}
-	return presenceOffline
+	return presenceOnline, last.UnixMilli()
 }
 
 // LastSeenEpochMs returns the server-received epoch ms of the last qualifying
-// communication for [deviceID], or 0 when there is none (also 0 when the time
-// source is zero).
+// communication for [deviceID] while it is fresh, or 0 when there is none or
+// the entry has expired.
 func (p *Presence) LastSeenEpochMs(deviceID string) int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	last, ok := p.lastSeen[deviceID]
-	if !ok {
-		return 0
-	}
-	return last.UnixMilli()
+	_, ms := p.StatusAndLastSeen(deviceID)
+	return ms
 }
 
 // Touch records a qualifying communication at the current time and reports
 // whether the device transitioned to online (true) or was already online
-// (false). The first qualifying communication of a device is an online
-// transition. Callers publish a presence event only when true, so an already
-// online device is never re-announced.
+// (false). A device with no tracker entry, or one whose entry already aged past
+// the TTL but has not yet been swept, is offline and therefore transitions to
+// online on the next qualifying communication. Callers publish a presence event
+// only when true, so an already online device is never re-announced.
 func (p *Presence) Touch(deviceID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
+	last, present := p.lastSeen[deviceID]
+	expired := present && now.Sub(last) > p.ttl
+	alreadyOnline := p.emittedOnline[deviceID] && !expired
 	p.lastSeen[deviceID] = now
-	if p.emittedOnline[deviceID] {
-		// Already announced online; a heartbeat only refreshes the TTL.
-		return false
-	}
 	p.emittedOnline[deviceID] = true
-	return true
+	return !alreadyOnline
 }
 
 // Sweep ages devices whose last qualifying communication crossed the TTL. It
 // returns the device IDs that transitioned from online to offline so the
-// caller can publish the (single) offline event for each. Idempotent: a device
-// is reported at most once until new qualifying communication revives it.
+// caller can publish the (single) offline event for each, and deletes every
+// expired ephemeral tracking entry. The persistent device registry and stored
+// locations are owned elsewhere and are never touched here. Idempotent: a
+// device is reported at most once until new qualifying communication revives
+// it, and a later heartbeat creates a fresh entry and announces online again.
 func (p *Presence) Sweep() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
 	var aged []string
-	for deviceID, online := range p.emittedOnline {
-		if !online {
+	for deviceID, last := range p.lastSeen {
+		if now.Sub(last) <= p.ttl {
 			continue
 		}
-		last, ok := p.lastSeen[deviceID]
-		if !ok {
-			continue
-		}
-		if now.Sub(last) > p.ttl {
-			p.emittedOnline[deviceID] = false
+		if p.emittedOnline[deviceID] {
 			aged = append(aged, deviceID)
 		}
+		delete(p.lastSeen, deviceID)
+		delete(p.emittedOnline, deviceID)
 	}
 	return aged
 }

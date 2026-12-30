@@ -84,6 +84,11 @@ class AppSettings(
     private val _autoPlayEventClips = MutableStateFlow(true)
     val autoPlayEventClips: StateFlow<Boolean> = _autoPlayEventClips.asStateFlow()
 
+    /** PROD-only opt-in for automatic update download/install on app opening.
+     *  Defaults to false; UAT never uses the updater. */
+    private val _automaticUpdates = MutableStateFlow(false)
+    val automaticUpdates: StateFlow<Boolean> = _automaticUpdates.asStateFlow()
+
     /** Optional presentation-only nickname for this device. Identity is always
      *  [nodeSuffix]/deviceId; the nickname is never used as a key. */
     private val _deviceNickname = MutableStateFlow("")
@@ -131,6 +136,7 @@ class AppSettings(
             _setupComplete.value = prefs[SETUP_COMPLETE] ?: false
 
             _autoPlayEventClips.value = prefs[AUTO_PLAY_EVENT_CLIPS] ?: true
+            _automaticUpdates.value = prefs[AUTOMATIC_UPDATES] ?: false
 
             _deviceNickname.value = prefs[DEVICE_NICKNAME]?.takeIf { it.isNotBlank() } ?: ""
 
@@ -209,6 +215,12 @@ class AppSettings(
         dataStore.edit { it[AUTO_PLAY_EVENT_CLIPS] = enabled }
     }
 
+    /** Persists the opt-in automatic update preference (PROD-only). */
+    suspend fun setAutomaticUpdates(enabled: Boolean) {
+        _automaticUpdates.value = enabled
+        dataStore.edit { it[AUTOMATIC_UPDATES] = enabled }
+    }
+
     /** Persists the location-sharing opt-in. */
     suspend fun setLocationSharingEnabled(enabled: Boolean) {
         _locationSharingEnabled.value = enabled
@@ -271,6 +283,7 @@ class AppSettings(
         private val NODE_SUFFIX = stringPreferencesKey("node_hostname_suffix")
         private val SETUP_COMPLETE = booleanPreferencesKey("setup_complete")
         private val AUTO_PLAY_EVENT_CLIPS = booleanPreferencesKey("auto_play_event_clips")
+        private val AUTOMATIC_UPDATES = booleanPreferencesKey("automatic_updates")
         private val LIVE_QUALITY_MODE = stringPreferencesKey("live_quality_mode")
 
         /** Legacy two-URL keys removed by the endpoint-abstraction migration. */

@@ -90,10 +90,19 @@ class RelaySseClientTest {
         val job = launch(Dispatchers.Default) {
             client(stream, inactivityTimeoutMs = 600_000).events().collect { }
         }
-        assertTrue("the reader should have started", stream.awaitReadStarted())
-        job.cancel()
-        job.join()
-        assertTrue("cancellation must close the underlying stream", stream.closedFlag)
+        try {
+            assertTrue("the reader should have started", stream.awaitReadStarted())
+            job.cancel()
+            // Bound the regression: a regression must fail quickly instead of
+            // hanging forever in job.join() while BlockingStream.read is stuck.
+            withTimeout(5_000) { job.join() }
+            assertTrue("cancellation must close the underlying stream", stream.closedFlag)
+        } finally {
+            // Always unblock the fake reader, even if the assertion or timeout
+            // above fails, so the test worker cannot be left with a stuck read.
+            job.cancel()
+            stream.close()
+        }
     }
 
     // ------------------------------------------------------------- fakes

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hearthlane-relay/internal/broker"
@@ -51,14 +52,24 @@ type Server struct {
 	writeMu   sync.Mutex
 
 	// Ephemeral device-presence tracker (never persisted, see presence.go).
-	presence    *Presence
-	presenceTTL time.Duration
+	presence      *Presence
+	presenceTTL   time.Duration
 	presenceSweep bool
+
+	// Serializes presence transitions with their SSE publication so an
+	// expiry sweep can never publish an offline event after a concurrent
+	// revival already published online. Lock order: writeMu -> presenceMu ->
+	// Presence.mu; Sweep only takes presenceMu -> Presence.mu.
+	presenceMu sync.Mutex
 
 	now func() time.Time
 
 	sweepDone chan struct{}
 	closeOnce sync.Once
+
+	// shuttingDown becomes true when Close begins graceful shutdown. It is the
+	// only unhealthy condition the read-only health probe currently reports.
+	shuttingDown atomic.Bool
 }
 
 // Option configures a Server created by New.
@@ -110,6 +121,10 @@ type deviceListResponse struct {
 	Devices []state.DeviceSummary `json:"devices"`
 }
 
+type healthResponse struct {
+	Status string `json:"status"`
+}
+
 func New(st *state.State, sts *store.Store, logger *log.Logger, opts ...Option) *Server {
 	s := &Server{
 		st:           st,
@@ -144,6 +159,7 @@ func (s *Server) Broker() *broker.Broker {
 // streaming requests can finish.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
+		s.shuttingDown.Store(true)
 		if s.sweepDone != nil {
 			close(s.sweepDone)
 		}
@@ -164,7 +180,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /devices/{deviceID}/location", s.handleGetLocation)
 	mux.HandleFunc("PUT /devices/{deviceID}/nickname", s.handlePutNickname)
 	mux.HandleFunc("GET /events", s.handleEvents)
+	mux.HandleFunc("GET /health", s.handleHealth)
 	return s.logRequests(mux)
+}
+
+// handleHealth is a read-only operational probe. It reports ok while the relay
+// is serving and unhealthy once graceful shutdown has begun. It never inspects
+// or mutates device registration, locations, presence, or SSE subscribers.
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if s.shuttingDown.Load() {
+		writeJSON(w, http.StatusServiceUnavailable, healthResponse{Status: "unhealthy"})
+		return
+	}
+	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }
 
 // sweepLoop periodically ages devices whose last qualifying communication
@@ -184,7 +212,20 @@ func (s *Server) sweepLoop() {
 }
 
 func (s *Server) sweepPresence() {
+	s.presenceMu.Lock()
+	defer s.presenceMu.Unlock()
 	for _, deviceID := range s.presence.Sweep() {
+		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
+	}
+}
+
+// touchPresence transitions a registered device online (or refreshes its TTL)
+// and publishes the online event while holding presenceMu, preserving event
+// ordering against a concurrent sweep.
+func (s *Server) touchPresence(deviceID string) {
+	s.presenceMu.Lock()
+	defer s.presenceMu.Unlock()
+	if s.presence.Touch(deviceID) {
 		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
 	}
 }
@@ -198,8 +239,9 @@ func (s *Server) SweepPresence() {
 
 // handlePutPresence records a lightweight device heartbeat. It is a qualifying
 // communication for presence only: it never carries coordinates, never changes
-// the stored location and never writes the state file. A heartbeat never
-// refreshes location freshness.
+// the stored location, never writes the state file, and never creates a device.
+// Only devices already present in the persistent registry may update presence;
+// an unknown ID receives 404 with no tracker or SSE side effects.
 func (s *Server) handlePutPresence(w http.ResponseWriter, r *http.Request) {
 	deviceID, ok := s.requireDeviceID(w, r)
 	if !ok {
@@ -208,9 +250,11 @@ func (s *Server) handlePutPresence(w http.ResponseWriter, r *http.Request) {
 	// Drain at most the body cap; an empty or absent body is valid.
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	_, _ = io.Copy(io.Discard, r.Body)
-	if s.presence.Touch(deviceID) {
-		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
+	if !s.st.HasDevice(deviceID) {
+		writeError(w, http.StatusNotFound, "device not registered")
+		return
 	}
+	s.touchPresence(deviceID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -258,25 +302,18 @@ func (s *Server) handleGetLocation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	// Only registered devices (persistent state) are listed. Presence is an
+	// ephemeral dimension layered onto that registry and never adds membership.
 	devices := s.st.DeviceList()
-	// A device may be known to presence (heartbeating) before it has shared any
-	// location; include it with hasLocation=false so viewers see its status.
-	known := make(map[string]struct{}, len(devices))
-	for _, d := range devices {
-		known[d.DeviceID] = struct{}{}
-	}
-	for _, id := range s.presence.DeviceIDs() {
-		if _, ok := known[id]; !ok {
-			devices = append(devices, state.DeviceSummary{DeviceID: id})
-		}
-	}
 	// Merge the ephemeral presence dimension separately from the persisted
 	// location state. presence is always present; lastSeenAtEpochMs is omitted
 	// when the relay has no last-seen evidence for the device.
 	for i := range devices {
 		id := devices[i].DeviceID
-		devices[i].Presence = s.presence.Status(id)
-		if ms := s.presence.LastSeenEpochMs(id); ms > 0 {
+		status, lastSeenMs := s.presence.StatusAndLastSeen(id)
+		devices[i].Presence = status
+		if lastSeenMs > 0 {
+			ms := lastSeenMs
 			devices[i].LastSeenAtEpochMs = &ms
 		}
 	}
@@ -419,9 +456,7 @@ func (s *Server) publishLocation(deviceID string, loc *state.Location) (bool, er
 	// last-seen (server-received time) independently of location freshness, so
 	// an online device stays online while it moves. The presence transition is
 	// announced separately and only when the status actually changes.
-	if s.presence.Touch(deviceID) {
-		s.broker.Publish(broker.Event{DeviceID: deviceID, Type: sseEventPresenceUpdated})
-	}
+	s.touchPresence(deviceID)
 	return true, nil
 }
 

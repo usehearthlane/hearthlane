@@ -154,6 +154,48 @@ Key behavior:
 - **Diagnostics**: privacy-safe (timestamps, enums, counts only — never
   coordinates or payloads).
 
+### App updates (PROD only)
+
+`org.hearthlane` checks the latest stable public release from GitHub
+(`https://api.github.com/repos/usehearthlane/hearthlane/releases/latest`) in a
+nonblocking background call when the app opens. UAT (`org.hearthlane.uat`) is
+isolated: it has no update check, prompt, installer receiver, or
+`REQUEST_INSTALL_PACKAGES`/`UPDATE_PACKAGES_WITHOUT_USER_ACTION` declaration.
+
+- **Default (opt-in off)**: a newer stable release produces one update prompt
+  per app session with **Download and install**; **Not now** suppresses it
+  until a later session.
+- **Automatic updates (opt-in, off by default)**: when enabled in Settings,
+  a newer stable release is downloaded and handed to PackageInstaller on app
+  opening without the in-app prompt. On Android 12+ the app requests
+  `USER_ACTION_NOT_REQUIRED` with the manifest
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION` declaration; the system can still
+  require confirmation, and pre-Android 12 or any system override falls back
+  to `STATUS_PENDING_USER_ACTION`, which launches the system confirmation
+  screen. A manual **Download and install** always requests user confirmation.
+- **Asset and APK verification**: only the exact official asset
+  `Hearthlane-<version>.apk` from
+  `https://github.com/usehearthlane/hearthlane/releases/download/v<version>/...`
+  is accepted for a newer stable `vMAJOR.MINOR.PATCH` release. The GitHub
+  asset digest (when present) is verified, and the APK is always verified as
+  package `org.hearthlane`, with a strictly greater `versionCode` than the
+  installed app and the same signing certificate identity as the installed
+  PROD app before PackageInstaller is invoked.
+- **Permissions and confirmation**: installing an update requires the
+  user-granted "install unknown apps" access for Hearthlane; when missing, the
+  app opens the system settings page and resumes the pending install on
+  return. Installer status is delivered through a PROD-only receiver; the
+  system confirmation screen remains authoritative. Downloads use a private
+  cache directory, temp files are cleaned on failure, and concurrent or
+  duplicate installs are prevented.
+- **First manual upgrade**: builds before this update flow (including the
+  published `v0.3.0` app) do not contain the updater. The tagged `v0.3.1`
+  source contains it, but no `v0.3.1` APK has been published yet. Upgrade once
+  manually by downloading an official `Hearthlane-<version>.apk` from GitHub
+  Releases and verifying it against `SHA256SUMS.txt`; after a signed APK of
+  this flow is published, later PROD releases can use the in-app updater. UAT
+  never self-updates.
+
 ## Relay service
 
 Project root: `services/relay/`. Go module `hearthlane-relay`, standard library
@@ -174,11 +216,12 @@ All responses are JSON unless noted. Errors use `{"error":"<message>"}`.
 | Method | Route | Success | Description |
 |---|---|---|---|
 | `PUT` | `/devices/{deviceId}/location` | `204` | Publish/replace the last known location |
-| `PUT` | `/devices/{deviceId}/presence` | `204` | Publish/heartbeat device presence (no coordinates) |
-| `GET` | `/devices` | `200` | List known devices (no coordinates) |
+| `PUT` | `/devices/{deviceId}/presence` | `204` / `404` | Heartbeat presence for a registered device (no coordinates); `404` if unregistered |
+| `GET` | `/devices` | `200` | List registered devices (no coordinates) |
 | `GET` | `/devices/{deviceId}/location` | `200` / `404` | Last known location, or `404` |
 | `PUT` | `/devices/{deviceId}/nickname` | `204` | Set or clear the device nickname |
 | `GET` | `/events` | `200` (stream) | Server-Sent Events notifications |
+| `GET` | `/health` | `200` / `503` | Read-only relay health probe (`{"status":"ok"}`; `503` while shutting down) |
 
 `PUT /devices/{deviceId}/location` body:
 
@@ -198,17 +241,35 @@ All responses are JSON unless noted. Errors use `{"error":"<message>"}`.
 - A valid `deviceId` is non-empty, at most 128 bytes, has no `/`, and no control
   characters. Nicknames are at most 200 characters. Bodies are capped at 16 KiB.
 
-`PUT /devices/{deviceId}/presence` is a coordinate-free heartbeat (empty body):
-it refreshes the relay's **last-seen** time only. It never changes the stored
-location, the location timestamps, or the state file.
+`PUT /devices/{deviceId}/presence` is a coordinate-free heartbeat (empty body)
+for a device already present in the persistent device registry: it refreshes
+the relay's **last-seen** time only. It never changes the stored location,
+location timestamps, or state file. An unregistered device ID returns `404`
+(`{"error":"device not registered"}`) with no device creation, no presence
+tracker update, and no SSE event. A device is registered by its first valid
+location publish or by setting a non-empty nickname; existing nickname behavior
+is preserved.
 
 `GET /devices` returns `{"devices":[{"deviceId","nickname?","hasLocation",
 "publishedAtEpochMs?","accuracy?","presence","lastSeenAtEpochMs?"}]}` sorted by
-`deviceId`, never with coordinates. `presence` is `"online"`, `"offline"` or
-`"unknown"`; `lastSeenAtEpochMs` (server-received time) is omitted when there is
-no last-seen evidence. `GET /devices/{deviceId}/location` returns the location
+`deviceId`, never with coordinates. It lists only devices in the persistent
+registry (presence never adds membership). `presence` is two-state:
+`"online"` or `"offline"`. A registered device with no fresh qualifying
+activity is `"offline"`, including immediately after a relay restart;
+`lastSeenAtEpochMs` (server-received time) is present only while the device has
+fresh qualifying activity and is omitted for offline devices / after the
+ephemeral entry is swept. `GET /devices/{deviceId}/location` returns the location
 view (`deviceId`, `latitude`, `longitude`, `accuracy?`, `provider?`,
 `recordedAtEpochMs?`, `publishedAtEpochMs`).
+
+`GET /health` is a read-only operational probe. It returns `200` with
+`{"status":"ok"}` while the relay is serving, and `503` with
+`{"status":"unhealthy"}` once graceful shutdown has begun (`Server.Close`,
+triggered from the HTTP server's shutdown hook). It reflects only that server
+lifecycle state: it does not check storage/disk health, device registration,
+location freshness, or presence, and it never registers devices, updates
+presence, or publishes SSE events. It is suitable for Docker/Netdata HTTP
+health checks.
 
 ## Server-Sent Events
 
@@ -288,9 +349,11 @@ location freshness:
   an accepted location publish (including a heartbeat-only one) or a
   `/presence` heartbeat. Viewer activity (`GET`s, the SSE subscription, nickname
   writes) never refreshes it.
-- **Online** = qualifying activity within the last **300 s**; **offline** = none
-  for longer; **unknown** = no last-seen evidence (for example after a relay
-  restart, before fresh evidence).
+- **Online** = qualifying activity within the last **300 s**; **offline** = no
+  fresh qualifying activity (including no activity yet in this relay process,
+  for example after a relay restart). Presence is two-state: there is no
+  `unknown` state in the contract. Legacy relays that send `"unknown"` or omit
+  presence are handled by Android as offline.
 
 While the location foreground service runs, the app sends a coordinate-free
 `PUT /devices/{id}/presence` heartbeat whose healthy cadence is chosen by the
@@ -308,15 +371,25 @@ is a target, not a guarantee under Android background limits or network loss. A
 `heartbeat` must never change location freshness, coordinates, accuracy,
 provider, speed or bearing.
 
+The relay accepts `/presence` heartbeats only for registered devices; an
+unregistered ID returns `404` without creating a device, updating the presence
+tracker, or emitting SSE. Android treats **only** this presence `404` as
+pre-registration: it keeps the normal network-aware cadence (resetting any retry
+backoff) and records neither a publish success nor a transport failure event.
+Other non-2xx responses remain failures with backoff.
+
 Presence is **ephemeral** on the relay (never persisted): the 300 s TTL is a
-tolerance window, not a guarantee, and after a restart a device is reported
-online only once a fresh heartbeat or location publish arrives, so a restart can
-never fabricate an online state from stale data. The relay ages devices even
-without new requests (a sweeper every 10 s) and emits `presence.updated` only on
-a status transition. The relay serves `presence`/`lastSeenAtEpochMs` in
+tolerance window, not a guarantee, and after a restart a registered device is
+reported offline until a fresh heartbeat or location publish arrives, so a
+restart can never fabricate an online state from stale data. The relay ages
+devices even without new requests (a sweeper every 10 s): it deletes expired
+ephemeral tracker entries, emits exactly one `presence.updated` offline
+transition per device that was online, and preserves the persistent registry and
+stored location. The relay serves `presence`/`lastSeenAtEpochMs` in
 `GET /devices`; the viewer refreshes through that GET and may age an online
 device to offline locally using the 300 s TTL. A client disconnected from the
-network is therefore reported offline after roughly 300–310 s.
+network is therefore reported offline after roughly 300–310 s. A later
+heartbeat revives the device with a fresh entry and one online transition.
 
 **Map synchronization (Android).** The map is refreshed by the SSE stream, not
 by periodic polling. The client subscribes, waits for `: connected`, performs an
@@ -328,8 +401,10 @@ stream that stays silent beyond the inactivity timeout; keepalives count as
 activity.
 
 **Freshness and markers.** Position freshness (from `recordedAtEpochMs`) and
-device presence (the relay's online/offline/unknown, aged locally from
-`lastSeenAtEpochMs`) are independent. A normal marker is plotted only for a
+device presence (the relay's two-state online/offline, aged locally from
+`lastSeenAtEpochMs`) are independent. Android shows only Online/Offline for
+presence; legacy `"unknown"` or missing presence is handled as offline, never as
+a third badge. A normal marker is plotted only for a
 current position; an old position is preserved as a "last known" (historical)
 marker. Freshness is re-classified locally over time without another relay
 request. The device card shows the location age and the presence status
@@ -662,14 +737,17 @@ the Internet.
   (UAT); app name `Hearthlane` / `Hearthlane UAT`.
 - **Versioning**: `versionCode` is a strictly increasing positive integer;
   `versionName` follows semantic versioning.
-- **Current release**: `v0.3.0` (`versionName 0.3.0`, `versionCode 8`; UAT
-  `0.3.0-uat`), published 2026-12-29 as GitHub Release `v0.3.0` from tag
-  `v0.3.0` (commit `039ff12bfc5873949ddea2636660f5b9261822c4`). The signed PROD
-  APK is `Hearthlane-0.3.0.apk` (SHA-256
+- **Latest published release**: `v0.3.0` (`versionName 0.3.0`,
+  `versionCode 8`; UAT `0.3.0-uat`), published 2026-12-29 as GitHub Release
+  `v0.3.0` from tag `v0.3.0` (commit
+  `039ff12bfc5873949ddea2636660f5b9261822c4`). The signed PROD APK is
+  `Hearthlane-0.3.0.apk` (SHA-256
   `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`).
-  Publication does not deploy the Relay or install the app; those remain
-  owner-operated, and Relay 0.3.0 (300 s TTL) is required before installing this
-  client.
+- **Tagged source release**: `v0.3.1` (`versionName 0.3.1`, `versionCode 9`;
+  UAT `0.3.1-uat`). This is a source tag only: no GitHub Release, signed APK,
+  or publication exists yet for `v0.3.1`. Publication does not deploy the Relay
+  or install the app; those remain owner-operated, and Relay 0.3.0 (300 s TTL)
+  is required before installing an Android 0.3.x client.
 - **Signing**: PROD uses credentials read from Gradle properties or environment
   variables (`RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`,
   `RELEASE_KEY_PASSWORD`); no PROD keystore or secret is committed. Google Play
@@ -712,7 +790,8 @@ the Internet.
 
 - **Android PROD**: existing production application, unchanged. Neither the
   `v0.2.0` nor the `v0.3.0` release was installed on the production device
-  during release publication; Android updates remain owner-operated.
+  during release publication; `v0.3.1` has no published APK and was not
+  installed. Android updates remain owner-operated.
 - **Android UAT**: Phase 6 SSE installed and functioning; map synchronization
   validated. Physical movement publishing is validated (driving tests); Follow
   Mode physical validation remains pending. The device-presence optimization
@@ -753,6 +832,11 @@ the Internet.
   `SHA256SUMS.txt`. Relay UAT/PROD deployment and Android installation remain
   owner-operated; Relay 0.3.0 (300 s TTL) must be deployed before installing
   the Android 0.3.0 client.
+- **v0.3.1 tagged source (APK not published)**: tag `v0.3.1` contains
+  `versionName 0.3.1`, `versionCode 9` (UAT `0.3.1-uat`) with KB-01 registered
+  presence, TD-01 two-state presence/cleanup, OBS-07 `GET /health`, the HP-03
+  PROD-only update flow, and the SSE cancellation fix. No GitHub Release, signed
+  APK, deployment, or installation has been produced for `v0.3.1`.
 
 The `v0.2.0` Relay PROD rollout (`635b5e1`) predates the UAT presence
 optimization; the timelines are distinct. UAT validation is not production

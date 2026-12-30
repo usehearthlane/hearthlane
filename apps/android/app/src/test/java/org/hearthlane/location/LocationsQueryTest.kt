@@ -149,13 +149,13 @@ class LocationsQueryTest {
     }
 
     @Test
-    fun `no presence evidence maps to unknown`() = runTest {
+    fun `no presence evidence maps to offline`() = runTest {
         val relay = FakeRelayClient()
         relay.setNickname("d1", "Car")
 
         val result = queryFor(relay).run()
 
-        assertEquals(DevicePresence.UNKNOWN, result.devices.single().presence)
+        assertEquals(DevicePresence.OFFLINE, result.devices.single().presence)
         assertNull(result.devices.single().lastSeenAtEpochMs)
     }
 
@@ -183,7 +183,7 @@ class LocationsQueryTest {
         val available = knownState("a", PositionFreshness.AVAILABLE, now - 1 * minute)
         val unknownB = knownState("b", PositionFreshness.UNKNOWN, now - 90 * minute)
         val unknownC = knownState("c", PositionFreshness.UNKNOWN, now - 120 * minute)
-        val noPosition = DeviceLocationState("d", "D", PositionState.None, DevicePresence.UNKNOWN, null)
+        val noPosition = DeviceLocationState("d", "D", PositionState.None, DevicePresence.OFFLINE, null)
 
         // AVAILABLE projects a normal marker and never a historical one.
         assertTrue(available.toMarker()?.deviceId == "a")
@@ -208,7 +208,7 @@ class LocationsQueryTest {
             knownState("a", PositionFreshness.AVAILABLE, now - 1 * minute),
             knownState("b", PositionFreshness.STALE, now - 20 * minute),
             knownState("c", PositionFreshness.UNKNOWN, now - 90 * minute),
-            DeviceLocationState("d", "D", PositionState.None, DevicePresence.UNKNOWN, null),
+            DeviceLocationState("d", "D", PositionState.None, DevicePresence.OFFLINE, null),
         )
 
         assertEquals(listOf("a", "b"), devices.mapNotNull { it.toMarker() }.map { it.deviceId })

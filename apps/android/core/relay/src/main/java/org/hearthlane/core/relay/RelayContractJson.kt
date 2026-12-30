@@ -33,7 +33,7 @@ data class DeviceInfo(
     val deviceId: String,
     val nickname: String? = null,
     /** Device connectivity as reported by the relay (authoritative). */
-    val presence: DevicePresence = DevicePresence.UNKNOWN,
+    val presence: DevicePresence = DevicePresence.OFFLINE,
     /** Server-received time of the last qualifying activity, when known. */
     val lastSeenAtEpochMs: Long? = null,
 )
@@ -43,23 +43,23 @@ data class DeviceInfo(
  * independent dimension from location freshness: an online device may have no
  * recent (or any) GPS position, and a device with a fresh position may be
  * offline.
+ *
+ * Presence is two-state. Legacy relays may send `"unknown"` or omit presence;
+ * both are handled as [OFFLINE] (a registered device without fresh qualifying
+ * activity is offline).
  */
 enum class DevicePresence {
     /** Qualifying activity within the relay's TTL. */
     ONLINE,
 
-    /** No qualifying activity within the relay's TTL. */
-    OFFLINE,
-
-    /** The relay has no last-seen evidence yet. */
-    UNKNOWN;
+    /** No qualifying activity within the relay's TTL (or legacy unknown/missing). */
+    OFFLINE;
 
     companion object {
-        /** Parses the contract string; anything unrecognized is [UNKNOWN]. */
+        /** Parses the contract string; anything other than "online" is [OFFLINE]. */
         fun fromWire(raw: String?): DevicePresence = when (raw) {
             "online" -> ONLINE
-            "offline" -> OFFLINE
-            else -> UNKNOWN
+            else -> OFFLINE
         }
     }
 }

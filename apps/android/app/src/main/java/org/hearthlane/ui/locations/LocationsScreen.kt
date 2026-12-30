@@ -537,23 +537,23 @@ private fun devicePositionText(device: DeviceLocationState, nowMs: Long): String
 
 /**
  * Device presence indicator. Independent from the position line: an online
- * device is not implied to have a fresh GPS position. UNKNOWN (no authoritative
- * evidence) renders nothing rather than a guessed Online/Offline.
+ * device is not implied to have a fresh GPS position. Presence is two-state;
+ * a missing/legacy value is shown as Offline rather than as a third state.
  */
 @Composable
 private fun PresenceStatus(presence: DevicePresence?, modifier: Modifier = Modifier) {
-    when (presence) {
-        DevicePresence.ONLINE -> PresenceBadge(
+    if (presence == DevicePresence.ONLINE) {
+        PresenceBadge(
             online = true,
             label = stringResource(R.string.locations_online),
             modifier = modifier,
         )
-        DevicePresence.OFFLINE -> PresenceBadge(
+    } else {
+        PresenceBadge(
             online = false,
             label = stringResource(R.string.locations_offline),
             modifier = modifier,
         )
-        DevicePresence.UNKNOWN, null -> Unit
     }
 }
 

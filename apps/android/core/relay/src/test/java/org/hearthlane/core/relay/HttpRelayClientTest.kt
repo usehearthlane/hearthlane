@@ -89,13 +89,62 @@ class HttpRelayClientTest {
         val transport = RecordingTransport(HttpBytesResult(503, null, "http://relay", ByteArray(0)))
         val client = HttpRelayClient(transport, "http://relay")
 
-        var threw = false
+        var thrown: Throwable? = null
         try {
             client.publishPresence("d1")
-        } catch (e: RelayException) {
-            threw = true
+        } catch (e: Throwable) {
+            thrown = e
         }
-        assertTrue("a non-2xx presence response must throw", threw)
+        assertTrue("a non-2xx presence response must throw", thrown is RelayException)
+        assertTrue(
+            "only a 404 is pre-registration; 503 must remain an ordinary failure",
+            thrown !is RelayPresenceNotRegisteredException,
+        )
+    }
+
+    @Test
+    fun publishPresence_404IsPreRegistration() = runTest {
+        val transport = RecordingTransport(
+            HttpBytesResult(
+                404,
+                "application/json",
+                "http://relay",
+                """{"error":"device not registered"}""".toByteArray(Charsets.UTF_8),
+            ),
+        )
+        val client = HttpRelayClient(transport, "http://relay")
+
+        var thrown: Throwable? = null
+        try {
+            client.publishPresence("d1")
+        } catch (e: Throwable) {
+            thrown = e
+        }
+        assertTrue(
+            "a presence 404 must be classified as pre-registration, got $thrown",
+            thrown is RelayPresenceNotRegisteredException,
+        )
+        assertTrue("the status must be reported: ${thrown?.message}", thrown?.message?.contains("404") == true)
+    }
+
+    @Test
+    fun publishPresence_only404IsPreRegistration() = runTest {
+        for (status in listOf(400, 403, 405, 409, 500, 503)) {
+            val transport = RecordingTransport(HttpBytesResult(status, null, "http://relay", ByteArray(0)))
+            val client = HttpRelayClient(transport, "http://relay")
+
+            var thrown: Throwable? = null
+            try {
+                client.publishPresence("d1")
+            } catch (e: Throwable) {
+                thrown = e
+            }
+            assertTrue("HTTP $status must fail", thrown is RelayException)
+            assertTrue(
+                "HTTP $status must not be treated as pre-registration",
+                thrown !is RelayPresenceNotRegisteredException,
+            )
+        }
     }
 
     @Test

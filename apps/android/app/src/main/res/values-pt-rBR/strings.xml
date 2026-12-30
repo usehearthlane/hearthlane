@@ -72,6 +72,25 @@
 
     <string name="settings_section_about">Sobre</string>
 
+    <string name="settings_section_updates">Atualizações</string>
+    <string name="settings_automatic_updates">Instalar atualizações automaticamente</string>
+    <string name="settings_automatic_updates_body">Quando ativado, o Hearthlane verifica uma versão estável mais recente ao abrir e a baixa automaticamente. O Android ainda pede confirmação antes de instalar.</string>
+    <string name="update_available_title">Atualização disponível</string>
+    <string name="update_available_body">O Hearthlane %1$s está disponível. Baixar e instalar agora?</string>
+    <string name="update_download_and_install">Baixar e instalar</string>
+    <string name="update_not_now">Agora não</string>
+    <string name="update_permission_title">Permitir instalação de apps</string>
+    <string name="update_permission_body">Para instalar atualizações do Hearthlane, permita que o Hearthlane instale apps desconhecidos nas configurações do sistema.</string>
+    <string name="update_permission_open_settings">Abrir configurações</string>
+    <string name="update_downloading_title">Baixando atualização</string>
+    <string name="update_downloading_body">Baixando Hearthlane %1$s…</string>
+    <string name="update_installing_title">Instalando atualização</string>
+    <string name="update_installing_body">Abrindo o instalador do sistema…</string>
+    <string name="update_installed_title">Atualização instalada</string>
+    <string name="update_installed_body">O Hearthlane %1$s foi instalado. Abra o app novamente se necessário.</string>
+    <string name="update_failed_title">Falha na atualização</string>
+    <string name="update_ok">OK</string>
+
     <string name="settings_section_playback">Reprodução</string>
     <string name="settings_autoplay_event_clips">Reproduzir clipes automaticamente</string>
     <string name="settings_live_quality">Qualidade do Live</string>

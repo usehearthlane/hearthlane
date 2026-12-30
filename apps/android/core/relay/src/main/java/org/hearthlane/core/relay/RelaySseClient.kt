@@ -1,6 +1,7 @@
 package org.hearthlane.core.relay
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -55,9 +56,12 @@ class RelaySseClient(
             coroutineScope {
                 // Cancellation must interrupt a blocked read: closing the stream
                 // is the only portable way to do that for both HttpURLConnection
-                // and tsnet. This idle coroutine runs its `finally` the moment
-                // the flow is cancelled, even while the reader is blocked.
-                val closer = launch {
+                // and tsnet. Start the closer undispatched so it enters its
+                // try/finally before the blocking read starts; otherwise a
+                // cancellation racing ahead of the closer's first dispatch can
+                // prevent its finally from ever running and leave the read
+                // blocked forever.
+                val closer = launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         awaitCancellation()
                     } finally {

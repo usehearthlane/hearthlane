@@ -46,8 +46,8 @@ android {
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 8
-        versionName = "0.3.0"
+        versionCode = 9
+        versionName = "0.3.1"
 
         // Default environment for the shared Frigate/relay base domain. The
         // app points PROD and UAT at the same base domain (Frigate is shared);
@@ -68,6 +68,9 @@ android {
             manifestPlaceholders["appLabel"] = "Hearthlane"
             // Prod relay lives under the historical `relay.<domain>` label.
             buildConfigField("String", "HEARTHLANE_RELAY_SUBDOMAIN", "\"relay\"")
+            // HP-03 self-update is PROD-only. UAT must remain isolated from the
+            // updater, its network check, and its installer permission.
+            buildConfigField("boolean", "HEARTHLANE_UPDATES_ENABLED", "true")
         }
         create("uat") {
             dimension = "environment"
@@ -77,6 +80,7 @@ android {
             // UAT consumes a dedicated relay on the same base domain; Frigate
             // stays shared (both flavors resolve it from the base domain).
             buildConfigField("String", "HEARTHLANE_RELAY_SUBDOMAIN", "\"relay-uat\"")
+            buildConfigField("boolean", "HEARTHLANE_UPDATES_ENABLED", "false")
         }
     }
 

@@ -41,6 +41,8 @@ data class SettingsState(
     val liveQualityMode: LiveQualityMode = LiveQualityMode.AUTO,
     val appVersion: String,
     val appBuild: String,
+    val automaticUpdates: Boolean = false,
+    val updatesEnabled: Boolean = false,
 )
 
 /**
@@ -67,6 +69,9 @@ class SettingsController(
     private val setLocationSharingEnabledAction: suspend (Boolean) -> Unit,
     private val setLiveQualityModeAction: suspend (LiveQualityMode) -> Unit,
     private val scope: CoroutineScope,
+    automaticUpdates: StateFlow<Boolean> = MutableStateFlow(false),
+    private val updatesEnabled: Boolean = false,
+    private val setAutomaticUpdatesAction: suspend (Boolean) -> Unit = {},
 ) {
 
     private val _state = MutableStateFlow(
@@ -78,6 +83,8 @@ class SettingsController(
             liveQualityMode = liveQualityMode.value,
             appVersion = appVersion,
             appBuild = appBuild,
+            automaticUpdates = automaticUpdates.value,
+            updatesEnabled = updatesEnabled,
         ),
     )
     val state: StateFlow<SettingsState> = _state.asStateFlow()
@@ -104,8 +111,12 @@ class SettingsController(
             )
         }
         collectJob = scope.launch {
-            combine(base, liveQualityMode) { state, quality ->
-                state.copy(liveQualityMode = quality)
+            combine(base, liveQualityMode, automaticUpdates) { state, quality, autoUpdates ->
+                state.copy(
+                    liveQualityMode = quality,
+                    automaticUpdates = autoUpdates,
+                    updatesEnabled = updatesEnabled,
+                )
             }.collect { _state.value = it }
         }
     }
@@ -133,6 +144,11 @@ class SettingsController(
      */
     fun setLiveQualityMode(mode: LiveQualityMode) {
         scope.launch { setLiveQualityModeAction(mode) }
+    }
+
+    /** Persists the opt-in automatic update preference (PROD-only UI). */
+    fun setAutomaticUpdates(enabled: Boolean) {
+        scope.launch { setAutomaticUpdatesAction(enabled) }
     }
 
     /**

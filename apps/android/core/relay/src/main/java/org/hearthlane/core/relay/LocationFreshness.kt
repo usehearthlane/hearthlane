@@ -68,19 +68,18 @@ object LocationFreshnessRules {
     /**
      * Ages the relay-reported [presence] locally against [nowEpochMs] using the
      * server-received [lastSeenAtEpochMs]. Only an [DevicePresence.ONLINE]
-     * device can age into [DevicePresence.OFFLINE]; UNKNOWN and OFFLINE are
-     * never upgraded locally (only the relay can mark a device online). A
-     * missing, non-positive or future last-seen is treated conservatively: the
-     * status is left unchanged rather than invented.
+     * device can be online; it ages into [DevicePresence.OFFLINE] after the
+     * TTL. OFFLINE stays offline, and an online status with missing,
+     * non-positive or future last-seen is treated conservatively as OFFLINE.
      */
     fun devicePresence(
         presence: DevicePresence,
         lastSeenAtEpochMs: Long?,
         nowEpochMs: Long,
     ): DevicePresence {
-        if (presence != DevicePresence.ONLINE) return presence
-        val lastSeen = lastSeenAtEpochMs ?: return presence
-        if (lastSeen <= 0L || lastSeen > nowEpochMs) return presence
+        if (presence != DevicePresence.ONLINE) return DevicePresence.OFFLINE
+        val lastSeen = lastSeenAtEpochMs ?: return DevicePresence.OFFLINE
+        if (lastSeen <= 0L || lastSeen > nowEpochMs) return DevicePresence.OFFLINE
         return if (nowEpochMs - lastSeen > PRESENCE_OFFLINE_AFTER_MS) {
             DevicePresence.OFFLINE
         } else {

@@ -380,4 +380,60 @@ class RelayPublishSessionTest {
             events.none { it.name == LocationEventLog.EVENT_PUBLISH_SUCCESS },
         )
     }
+
+    @Test
+    fun `pre-registration presence 404 is neither a publish success nor failure`() = runTest {
+        val gateway = CountingGateway().apply {
+            publishResponse = HttpBytesResult(
+                404,
+                "application/json",
+                "http://relay",
+                """{"error":"device not registered"}""".toByteArray(Charsets.UTF_8),
+            )
+        }
+        val events = mutableListOf<LocationEvent>()
+        val session = session(gateway, RelayTransportKind.TAILSCALE, events = events)
+
+        val status = session.publishPresence("d1")
+
+        assertEquals("the 404 is surfaced to the heartbeat", 404, status)
+        assertEquals("the attempt is still counted", 1, TsnetLifecycleMonitor.state.value.publishAttemptCount)
+        assertEquals("not a publish success", 0, TsnetLifecycleMonitor.state.value.publishSuccessCount)
+        assertEquals("not a publish failure", 0, TsnetLifecycleMonitor.state.value.publishFailureCount)
+        assertEquals("the node is torn down after the attempt", 1, gateway.stopCalls)
+        assertTrue(
+            "a pre-registration 404 must not emit a failure event",
+            events.none { it.name == LocationEventLog.EVENT_PUBLISH_FAILURE },
+        )
+        assertTrue(
+            "a pre-registration 404 must not emit a success event",
+            events.none { it.name == LocationEventLog.EVENT_PUBLISH_SUCCESS },
+        )
+    }
+
+    @Test
+    fun `a non-404 presence failure is still a publish failure`() = runTest {
+        val gateway = CountingGateway().apply {
+            publishResponse = HttpBytesResult(503, null, "http://relay", ByteArray(0))
+        }
+        val events = mutableListOf<LocationEvent>()
+        val session = session(gateway, RelayTransportKind.TAILSCALE, events = events)
+
+        try {
+            session.publishPresence("d1")
+        } catch (e: Exception) {
+            // expected: only 404 is pre-registration
+        }
+
+        assertEquals("a 503 is still a publish failure", 1, TsnetLifecycleMonitor.state.value.publishFailureCount)
+        assertEquals("not a publish success", 0, TsnetLifecycleMonitor.state.value.publishSuccessCount)
+        assertTrue(
+            "a 503 must emit a failure event",
+            events.any { it.name == LocationEventLog.EVENT_PUBLISH_FAILURE },
+        )
+        assertTrue(
+            "a 503 must not emit a success event",
+            events.none { it.name == LocationEventLog.EVENT_PUBLISH_SUCCESS },
+        )
+    }
 }

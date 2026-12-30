@@ -18,7 +18,7 @@ class FakeRelayClient : RelayClient {
     private val mutex = Mutex()
     private val locations = mutableMapOf<String, DeviceLocation>()
     private val nicknames = mutableMapOf<String, String>()
-    /** Relay-reported presence per device; unknown when absent. */
+    /** Relay-reported presence per device; offline when absent. */
     private val presence = mutableMapOf<String, DevicePresence>()
     /** Server-received last-seen per device (ms). */
     private val lastSeen = mutableMapOf<String, Long>()
@@ -84,7 +84,7 @@ class FakeRelayClient : RelayClient {
             DeviceInfo(
                 deviceId = id,
                 nickname = nicknames[id],
-                presence = presence[id] ?: DevicePresence.UNKNOWN,
+                presence = presence[id] ?: DevicePresence.OFFLINE,
                 lastSeenAtEpochMs = lastSeen[id],
             )
         }

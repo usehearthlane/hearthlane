@@ -55,6 +55,9 @@ class SettingsScreenTest {
         setAutoPlay: suspend (Boolean) -> Unit = {},
         setLocationSharing: suspend (Boolean) -> Unit = {},
         setLiveQuality: suspend (LiveQualityMode) -> Unit = {},
+        automaticUpdates: Boolean = false,
+        updatesEnabled: Boolean = false,
+        setAutomaticUpdates: suspend (Boolean) -> Unit = {},
     ) = SettingsController(
         baseDomain = MutableStateFlow(baseDomain),
         connection = MutableStateFlow(connection),
@@ -69,6 +72,9 @@ class SettingsScreenTest {
         setLocationSharingEnabledAction = setLocationSharing,
         setLiveQualityModeAction = setLiveQuality,
         scope = backgroundScope,
+        automaticUpdates = MutableStateFlow(automaticUpdates),
+        updatesEnabled = updatesEnabled,
+        setAutomaticUpdatesAction = setAutomaticUpdates,
     )
 
     private fun TestScope.locationSharingController(
@@ -135,6 +141,39 @@ class SettingsScreenTest {
             .performScrollTo()
             .assertIsDisplayed()
         composeTestRule.onNodeWithTag(AUTOPLAY_TOGGLE_TAG).assertIsOn()
+    }
+
+    @Test
+    fun `updates section is shown only when enabled and defaults off`() = runTest {
+        val controller = controller(updatesEnabled = true, automaticUpdates = false)
+        render(controller)
+
+        composeTestRule.onNodeWithText("Updates").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Install updates automatically")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag(AUTOMATIC_UPDATES_TOGGLE_TAG)
+            .performScrollTo()
+            .assertIsOff()
+    }
+
+    @Test
+    fun `toggling automatic updates persists the opt-in`() = runTest {
+        val persisted = mutableListOf<Boolean>()
+        val controller = controller(
+            updatesEnabled = true,
+            automaticUpdates = false,
+            setAutomaticUpdates = { persisted.add(it) },
+        )
+        render(controller)
+
+        composeTestRule.onNodeWithTag(AUTOMATIC_UPDATES_TOGGLE_TAG)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        runCurrent()
+
+        assertEquals(listOf(true), persisted)
     }
 
     @Test

@@ -289,12 +289,13 @@ type DeviceSummary struct {
 	HasLocation        bool     `json:"hasLocation"`
 	PublishedAtEpochMs *int64   `json:"publishedAtEpochMs,omitempty"`
 	Accuracy           *float64 `json:"accuracy,omitempty"`
-	// Presence is the online/offline/unknown status, computed by the server
+	// Presence is the two-state online/offline status, computed by the server
 	// from its ephemeral last-seen tracker. It is not part of the persisted
 	// state and is always present in the response.
 	Presence string `json:"presence"`
-	// LastSeenAtEpochMs is the server-received time of the last qualifying
-	// communication, omitted when unknown.
+	// LastSeenAtEpochMs is the server-received time of fresh qualifying
+	// communication, omitted when the device is offline or has no fresh tracker
+	// entry.
 	LastSeenAtEpochMs *int64 `json:"lastSeenAtEpochMs,omitempty"`
 }
 
@@ -367,4 +368,14 @@ func (s *State) DeviceCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.Devices)
+}
+
+// HasDevice reports whether deviceID is present in the persistent device
+// registry. Registration is created by a first valid location publish or by a
+// nickname write; presence heartbeats never register a device.
+func (s *State) HasDevice(deviceID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	dev, ok := s.Devices[deviceID]
+	return ok && dev != nil
 }

@@ -30,6 +30,9 @@ class SettingsControllerTest {
         setAutoPlay: suspend (Boolean) -> Unit = {},
         setLocationSharing: suspend (Boolean) -> Unit = {},
         setLiveQuality: suspend (LiveQualityMode) -> Unit = {},
+        automaticUpdates: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        updatesEnabled: Boolean = false,
+        setAutomaticUpdates: suspend (Boolean) -> Unit = {},
     ) = SettingsController(
         baseDomain = baseDomain,
         connection = connection,
@@ -44,6 +47,9 @@ class SettingsControllerTest {
         setLocationSharingEnabledAction = setLocationSharing,
         setLiveQualityModeAction = setLiveQuality,
         scope = backgroundScope,
+        automaticUpdates = automaticUpdates,
+        updatesEnabled = updatesEnabled,
+        setAutomaticUpdatesAction = setAutomaticUpdates,
     )
 
     @Test
@@ -234,6 +240,35 @@ class SettingsControllerTest {
         runCurrent()
 
         assertEquals(LiveQualityMode.HIGH, controller.state.value.liveQualityMode)
+    }
+
+    @Test
+    fun `automatic updates default off and propagate when persisted changes`() = runTest {
+        val automaticUpdates = MutableStateFlow(false)
+        val controller = controller(
+            automaticUpdates = automaticUpdates,
+            updatesEnabled = true,
+        )
+        runCurrent()
+
+        assertEquals(false, controller.state.value.automaticUpdates)
+        assertEquals(true, controller.state.value.updatesEnabled)
+
+        automaticUpdates.value = true
+        runCurrent()
+        assertEquals(true, controller.state.value.automaticUpdates)
+    }
+
+    @Test
+    fun `setAutomaticUpdates delegates and persists`() = runTest {
+        val persisted = mutableListOf<Boolean>()
+        val controller = controller(setAutomaticUpdates = { persisted.add(it) })
+
+        controller.setAutomaticUpdates(true)
+        controller.setAutomaticUpdates(false)
+        runCurrent()
+
+        assertEquals(listOf(true, false), persisted)
     }
 
     @Test

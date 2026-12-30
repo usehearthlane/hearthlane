@@ -39,7 +39,7 @@ class LocationDetailFormatTest {
         presence = presence,
     )
 
-    private fun noPosition(presence: DevicePresence = DevicePresence.UNKNOWN) = DeviceLocationState(
+    private fun noPosition(presence: DevicePresence = DevicePresence.OFFLINE) = DeviceLocationState(
         deviceId = "d1",
         label = "Hall",
         position = PositionState.None,

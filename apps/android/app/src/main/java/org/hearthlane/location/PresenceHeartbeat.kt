@@ -44,9 +44,11 @@ internal class HeartbeatBackoff(
  *
  * The healthy cadence is chosen per cycle by [intervalMs] (network-aware: see
  * [PresenceIntervalPolicy]); failures retry from the bounded [HeartbeatBackoff]
- * and a success restores the healthy cadence. The supplied cadence is a target,
- * not a guarantee: Android background execution and network conditions (or the
- * backoff after a failure) can stretch it.
+ * and a success restores the healthy cadence. A `404` pre-registration response
+ * is not a failure: it resumes the healthy cadence without a success or failure
+ * event. The supplied cadence is a target, not a guarantee: Android background
+ * execution and network conditions (or the backoff after a failure) can stretch
+ * it.
  */
 internal class PresenceHeartbeat(
     private val publishPresence: suspend (String) -> Int,
@@ -74,9 +76,13 @@ internal class PresenceHeartbeat(
             var nextDelayMs = intervalMs()
             while (isActive) {
                 delay(nextDelayMs)
+                var preRegistration = false
                 val ok = try {
-                    publishPresence(deviceId())
+                    val status = publishPresence(deviceId())
                     backoff.onSuccess()
+                    if (status == HTTP_NOT_FOUND) {
+                        preRegistration = true
+                    }
                     true
                 } catch (e: CancellationException) {
                     throw e
@@ -86,7 +92,13 @@ internal class PresenceHeartbeat(
                     false
                 }
                 nextDelayMs = if (ok) intervalMs() else backoff.currentDelayMs()
-                if (ok) onBeat?.invoke(clockMs()) else onMiss?.invoke(clockMs())
+                when {
+                    // The relay is reachable but this device is not registered
+                    // yet: keep the healthy cadence without success/failure events.
+                    preRegistration -> Unit
+                    ok -> onBeat?.invoke(clockMs())
+                    else -> onMiss?.invoke(clockMs())
+                }
             }
         }
     }
@@ -110,5 +122,8 @@ internal class PresenceHeartbeat(
 
         /** Upper bound for the failure backoff (bounded retries). */
         const val MAX_BACKOFF_MS = 5 * 60_000L
+
+        /** Relay response for a not-yet-registered device (pre-registration). */
+        private const val HTTP_NOT_FOUND = 404
     }
 }

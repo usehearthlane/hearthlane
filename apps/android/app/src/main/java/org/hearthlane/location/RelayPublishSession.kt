@@ -11,6 +11,7 @@ import org.hearthlane.core.relay.RelayConnection
 import org.hearthlane.core.relay.RelayConnectionManager
 import org.hearthlane.core.relay.RelayException
 import org.hearthlane.core.relay.RelayOrderingRejectedException
+import org.hearthlane.core.relay.RelayPresenceNotRegisteredException
 import org.hearthlane.core.relay.RelayTransportKind
 import org.hearthlane.core.relay.TailscaleRelayTransport
 import org.hearthlane.core.relay.relayHttpTransportFor
@@ -152,6 +153,11 @@ internal class RelayPublishSession(
             return status
         } catch (e: CancellationException) {
             throw e
+        } catch (e: RelayPresenceNotRegisteredException) {
+            // Pre-registration is neither a transport failure nor a publish
+            // success: count the attempt, emit no success/failure event, and
+            // let the heartbeat keep its normal cadence.
+            return HTTP_NOT_FOUND
         } catch (e: Exception) {
             lifecycle.onPublishFailure(lastTransport?.name)
             emitEvent(
@@ -210,6 +216,8 @@ internal class RelayPublishSession(
     }
 
     private companion object {
+        const val HTTP_NOT_FOUND = 404
+
         /** Production connector: the proven transparent LOCAL -> Tailscale probe. */
         fun defaultConnect(gateway: TsnetGateway): suspend (RelayConfig) -> RelayConnection = { cfg ->
             RelayConnectionManager(

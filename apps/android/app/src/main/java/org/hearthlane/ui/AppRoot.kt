@@ -66,6 +66,7 @@ import org.hearthlane.setup.shouldShowSetup
 import org.hearthlane.tailscale.TsnetGatewayImpl
 import org.hearthlane.thumbnail.CameraThumbnailModelFactory
 import org.hearthlane.thumbnail.FrigateSnapshotImageLoader
+import org.hearthlane.updater.UpdateController
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -162,6 +163,31 @@ fun AppRoot(
     // Returning to the foreground re-probes, which re-acquires the lease only
     // when the remote path is still needed (LOCAL keeps the node stopped).
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // PROD-only self-update: nonblocking check on app opening and one prompt per
+    // session. UAT builds have updates disabled and no installer permission.
+    val updateController = remember(settings, context, scope) {
+        UpdateController.prod(
+            context = context,
+            scope = scope,
+            enabled = BuildConfig.HEARTHLANE_UPDATES_ENABLED,
+            automaticUpdatesEnabled = { settings.automaticUpdates.value },
+        )
+    }
+    val updateState by updateController.state.collectAsState()
+    LaunchedEffect(updateController, setupComplete) {
+        if (setupComplete) updateController.checkOnAppOpen()
+    }
+    DisposableEffect(updateController) {
+        onDispose { updateController.release() }
+    }
+    DisposableEffect(updateController, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) updateController.onAppResumed()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Foreground resume recovery: every ON_START bumps the epoch and records
     // the connection generation at that instant, so the per-destination
@@ -439,6 +465,11 @@ fun AppRoot(
                             settings.setLiveQualityMode(mode)
                         },
                         scope = scope,
+                        automaticUpdates = settings.automaticUpdates,
+                        updatesEnabled = BuildConfig.HEARTHLANE_UPDATES_ENABLED,
+                        setAutomaticUpdatesAction = { enabled ->
+                            settings.setAutomaticUpdates(enabled)
+                        },
                     )
                 }
                 DisposableEffect(settingsController) {
@@ -622,6 +653,7 @@ fun AppRoot(
                 }
             }
         }
+        UpdateDialog(controller = updateController, state = updateState)
     }
 }
 

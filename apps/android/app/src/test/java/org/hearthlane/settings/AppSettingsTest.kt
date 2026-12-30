@@ -570,6 +570,21 @@ class AppSettingsTest {
         assertEquals(LiveQualityMode.AUTO, settings.liveQualityMode.value)
     }
 
+    @Test
+    fun `automatic updates default off and persist when opted in`() = runTest {
+        val store = dataStore(backgroundScope)
+        val settings = AppSettings.createForTest(store, "hearthlane.example", backgroundScope)
+        settings.ready.first { it }
+        assertFalse("automatic updates must default off", settings.automaticUpdates.value)
+
+        settings.setAutomaticUpdates(true)
+        assertTrue(settings.automaticUpdates.value)
+
+        val reloaded = AppSettings.createForTest(store, "hearthlane.example", backgroundScope)
+        reloaded.ready.first { it }
+        assertTrue("opt-in must persist", reloaded.automaticUpdates.value)
+    }
+
     companion object {
         private val BASE_DOMAIN = stringPreferencesKey("hearthlane_base_domain")
         private val LEGACY_FRIGATE_URL = stringPreferencesKey("frigate_base_url")

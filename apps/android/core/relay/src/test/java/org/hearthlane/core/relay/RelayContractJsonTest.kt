@@ -115,17 +115,18 @@ class RelayContractJsonTest {
         assertEquals(1700000000000L, devices[0].lastSeenAtEpochMs)
         assertEquals(DevicePresence.OFFLINE, devices[1].presence)
         assertEquals(1699999000000L, devices[1].lastSeenAtEpochMs)
-        assertEquals(DevicePresence.UNKNOWN, devices[2].presence)
+        assertEquals(DevicePresence.OFFLINE, devices[2].presence)
         assertNull(devices[2].lastSeenAtEpochMs)
     }
 
     @Test
-    fun parseDeviceList_treatsMissingOrUnknownPresenceAsUnknown() {
+    fun parseDeviceList_treatsLegacyMissingOrUnknownPresenceAsOffline() {
         val devices = RelayContractJson.parseDeviceList(
-            """{"devices":[{"deviceId":"d1"},{"deviceId":"d2","presence":"weird"}]}""",
+            """{"devices":[{"deviceId":"d1"},{"deviceId":"d2","presence":"weird"},{"deviceId":"d3","presence":"unknown"}]}""",
         )
-        assertEquals(DevicePresence.UNKNOWN, devices[0].presence)
+        assertEquals(DevicePresence.OFFLINE, devices[0].presence)
         assertNull(devices[0].lastSeenAtEpochMs)
-        assertEquals(DevicePresence.UNKNOWN, devices[1].presence)
+        assertEquals(DevicePresence.OFFLINE, devices[1].presence)
+        assertEquals(DevicePresence.OFFLINE, devices[2].presence)
     }
 }

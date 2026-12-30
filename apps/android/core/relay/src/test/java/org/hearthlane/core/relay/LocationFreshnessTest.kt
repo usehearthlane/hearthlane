@@ -75,6 +75,38 @@ class LocationFreshnessTest {
     }
 
     @Test
+    fun two_state_presence_only_online_with_fresh_last_seen_is_online() {
+        assertEquals(
+            DevicePresence.ONLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.ONLINE, now - 30_000L, now),
+        )
+        assertEquals(
+            DevicePresence.ONLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.ONLINE, now - 300_000L, now),
+        )
+        assertEquals(
+            DevicePresence.OFFLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.ONLINE, now - 300_001L, now),
+        )
+        assertEquals(
+            DevicePresence.OFFLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.OFFLINE, now - 30_000L, now),
+        )
+        assertEquals(
+            DevicePresence.OFFLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.ONLINE, null, now),
+        )
+        assertEquals(
+            DevicePresence.OFFLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.ONLINE, 0L, now),
+        )
+        assertEquals(
+            DevicePresence.OFFLINE,
+            LocationFreshnessRules.devicePresence(DevicePresence.ONLINE, now + 1L, now),
+        )
+    }
+
+    @Test
     fun thresholds_match_the_approved_contract() {
         assertEquals(10 * minute, LocationFreshnessRules.AVAILABLE_MAX_AGE_MS)
         assertEquals(60 * minute, LocationFreshnessRules.STALE_MAX_AGE_MS)

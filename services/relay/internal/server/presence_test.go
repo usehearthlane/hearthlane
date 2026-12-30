@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,6 +68,13 @@ func presenceURL(e *env, deviceID string) string {
 	return e.ts.URL + "/devices/" + deviceID + "/presence"
 }
 
+// registerDevice creates a persistent device through the existing nickname
+// registration path (no location), which is sufficient for presence tests.
+func registerDevice(t *testing.T, e *env, deviceID string) {
+	t.Helper()
+	mustDo(t, e, "PUT", nicknameURL(e, deviceID), map[string]any{"nickname": "registered"})
+}
+
 // newPresenceServer builds a server with a fake clock and the background
 // sweeper disabled, so presence transitions are driven explicitly by the test.
 func newPresenceServer(t *testing.T) (*env, *fakeClock) {
@@ -108,6 +116,7 @@ func getDevices(t *testing.T, e *env) map[string]deviceSummary {
 
 func TestPresenceHeartbeatMarksDeviceOnline(t *testing.T) {
 	e, _ := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 
 	resp, _ := mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 	if resp.StatusCode != http.StatusNoContent {
@@ -123,11 +132,68 @@ func TestPresenceHeartbeatMarksDeviceOnline(t *testing.T) {
 	}
 }
 
+func TestPresenceRejectsUnregisteredDeviceWithoutSideEffects(t *testing.T) {
+	e, _ := newPresenceServer(t)
+	sub := e.srv.Broker().Subscribe()
+	defer e.srv.Broker().Unsubscribe(sub)
+
+	resp, data := doRequest(t, e, "PUT", presenceURL(e, "ghost"), nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unregistered presence status = %d, want 404: %s", resp.StatusCode, data)
+	}
+	if !strings.Contains(string(data), `"device not registered"`) {
+		t.Fatalf("unexpected 404 body: %s", data)
+	}
+	if got := e.srv.Presence().Status("ghost"); got != "offline" {
+		t.Fatalf("tracker status = %q, want offline (no tracker side effect)", got)
+	}
+	if ms := e.srv.Presence().LastSeenEpochMs("ghost"); ms != 0 {
+		t.Fatalf("tracker lastSeen = %d, want 0 (no tracker side effect)", ms)
+	}
+	assertNoBrokerEvent(t, sub)
+	if got := getDevices(t, e); len(got) != 0 {
+		t.Fatalf("unregistered heartbeat must not register a device, got %+v", got)
+	}
+}
+
+func TestListDevicesIncludesOnlyRegisteredDevices(t *testing.T) {
+	e, _ := newPresenceServer(t)
+	registerDevice(t, e, "d1")
+	// Simulate a stale tracker entry retained by TD-01 for an ID that is not in
+	// the persistent registry; it must not surface in GET /devices.
+	e.srv.Presence().Touch("ghost")
+
+	got := getDevices(t, e)
+	if _, ok := got["ghost"]; ok {
+		t.Fatalf("unregistered presence-only ID surfaced in GET /devices: %+v", got)
+	}
+	if _, ok := got["d1"]; !ok {
+		t.Fatalf("registered device missing from GET /devices: %+v", got)
+	}
+	if status := e.srv.Presence().Status("ghost"); status != "online" {
+		t.Fatalf("tracker entry should remain retained (TD-01 preserved), got %q", status)
+	}
+}
+
+func TestPresenceRequiresRegistrationAfterNicknameClear(t *testing.T) {
+	e, _ := newPresenceServer(t)
+	registerDevice(t, e, "d1")
+
+	// Clearing a nickname-only device follows existing nickname semantics and
+	// removes its persistent record; presence must then reject it.
+	mustDo(t, e, "PUT", nicknameURL(e, "d1"), map[string]any{"nickname": ""})
+	resp, data := doRequest(t, e, "PUT", presenceURL(e, "d1"), nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("presence after nickname removal status = %d, want 404: %s", resp.StatusCode, data)
+	}
+}
+
 func TestPresenceHeartbeatDoesNotCreateLocation(t *testing.T) {
 	e, _ := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 
-	// The device is known and online, but has no location.
+	// The device is registered and online, but has no location.
 	got := getDevices(t, e)
 	if got["d1"].Presence != "online" {
 		t.Fatalf("presence = %q, want online", got["d1"].Presence)
@@ -177,6 +243,7 @@ func fetchLocation(t *testing.T, e *env, deviceID string) locationView {
 
 func TestDeviceGoesOfflineAfterTTL(t *testing.T) {
 	e, clock := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 
 	if got := getDevices(t, e)["d1"].Presence; got != "online" {
@@ -207,6 +274,7 @@ func TestDefaultPresenceTTLIsFiveMinutes(t *testing.T) {
 		server.WithNow(clock.Now),
 		server.WithPresenceSweepDisabled(),
 	)
+	registerDevice(t, e, "d1")
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 
 	clock.Advance(299 * time.Second)
@@ -222,6 +290,7 @@ func TestDefaultPresenceTTLIsFiveMinutes(t *testing.T) {
 
 func TestPresenceHeartbeatRefreshesTTL(t *testing.T) {
 	e, clock := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
 
 	// A refresh just before the TTL expires must extend the deadline, even
@@ -235,15 +304,15 @@ func TestPresenceHeartbeatRefreshesTTL(t *testing.T) {
 	}
 }
 
-func TestPresenceUnknownWithoutEvidence(t *testing.T) {
+func TestRegisteredDeviceWithoutActivityIsOffline(t *testing.T) {
 	e, _ := newPresenceServer(t)
-	// A device known only by a nickname (no activity) is unknown.
+	// A registered device with no fresh qualifying activity is offline.
 	mustDo(t, e, "PUT", nicknameURL(e, "d1"), map[string]any{"nickname": "Car"})
-	if got := getDevices(t, e)["d1"].Presence; got != "unknown" {
-		t.Fatalf("presence = %q, want unknown", got)
+	if got := getDevices(t, e)["d1"].Presence; got != "offline" {
+		t.Fatalf("presence = %q, want offline", got)
 	}
 	if getDevices(t, e)["d1"].LastSeenAtEpochMs != nil {
-		t.Fatalf("unknown device must not carry lastSeenAtEpochMs")
+		t.Fatalf("offline device must not carry lastSeenAtEpochMs")
 	}
 }
 
@@ -256,7 +325,7 @@ func TestViewerActivityDoesNotMarkOnline(t *testing.T) {
 	doRequest(t, e, "GET", locationURL(e, "d1"), nil)
 	mustDo(t, e, "PUT", nicknameURL(e, "d1"), map[string]any{"nickname": "Car2"})
 
-	if got := getDevices(t, e)["d1"].Presence; got != "unknown" {
+	if got := getDevices(t, e)["d1"].Presence; got != "offline" {
 		t.Fatalf("viewer activity must not mark online, got %q", got)
 	}
 }
@@ -300,6 +369,7 @@ func TestLocationPublishRefreshesLastSeen(t *testing.T) {
 
 func TestSSEOnlineTransitionEmittedOnce(t *testing.T) {
 	e, _ := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 	sub := e.srv.Broker().Subscribe()
 	defer e.srv.Broker().Unsubscribe(sub)
 
@@ -314,6 +384,7 @@ func TestSSEOnlineTransitionEmittedOnce(t *testing.T) {
 
 func TestSSEOfflineTransitionEmittedOnce(t *testing.T) {
 	e, clock := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 	sub := e.srv.Broker().Subscribe()
 	defer e.srv.Broker().Unsubscribe(sub)
 
@@ -334,6 +405,7 @@ func TestSSEOfflineTransitionEmittedOnce(t *testing.T) {
 
 func TestSSEReOnlineAfterOfflineEmitsAgain(t *testing.T) {
 	e, clock := newPresenceServer(t)
+	registerDevice(t, e, "d1")
 	sub := e.srv.Broker().Subscribe()
 	defer e.srv.Broker().Unsubscribe(sub)
 
@@ -370,11 +442,97 @@ func TestRelayRestartDoesNotFabricateOnline(t *testing.T) {
 		t.Fatalf("reload state: %v", err)
 	}
 	e2 := newTestServerWithOptions(t, path, loaded, server.WithNow(clock.Now), server.WithPresenceSweepDisabled())
-	if got := getDevices(t, e2)["d1"].Presence; got == "online" {
-		t.Fatalf("restart fabricated online status: %q", got)
+	if got := getDevices(t, e2)["d1"].Presence; got != "offline" {
+		t.Fatalf("restart presence = %q, want offline for a registered device without fresh activity", got)
+	}
+	if getDevices(t, e2)["d1"].LastSeenAtEpochMs != nil {
+		t.Fatalf("restart must not fabricate lastSeenAtEpochMs")
 	}
 	// The persisted location is still available.
 	if _, data := mustDo(t, e2, "GET", locationURL(e2, "d1"), nil); len(data) == 0 {
 		t.Fatalf("location lost across restart")
+	}
+}
+
+func TestSweepEmitsOneOfflineDeletesTrackerEntryAndPreservesRegistry(t *testing.T) {
+	e, clock := newPresenceServer(t)
+	mustDo(t, e, "PUT", locationURL(e, "d1"), locBody(1, 2, nil))
+	sub := e.srv.Broker().Subscribe()
+	defer e.srv.Broker().Unsubscribe(sub)
+
+	clock.Advance(301 * time.Second)
+	e.srv.SweepPresence()
+
+	if ev := readEvent(t, sub); ev.Type != "presence.updated" || ev.DeviceID != "d1" {
+		t.Fatalf("expected one offline presence.updated, got %+v", ev)
+	}
+	assertNoBrokerEvent(t, sub)
+
+	// Expired ephemeral tracker entries are deleted; the persistent registry
+	// and last location are preserved.
+	if ids := e.srv.Presence().DeviceIDs(); len(ids) != 0 {
+		t.Fatalf("expired tracker entries not deleted: %v", ids)
+	}
+	if status := e.srv.Presence().Status("d1"); status != "offline" {
+		t.Fatalf("presence after sweep = %q, want offline", status)
+	}
+	if ms := e.srv.Presence().LastSeenEpochMs("d1"); ms != 0 {
+		t.Fatalf("lastSeen after sweep = %d, want 0", ms)
+	}
+	got := getDevices(t, e)["d1"]
+	if got.Presence != "offline" || got.LastSeenAtEpochMs != nil {
+		t.Fatalf("listed device after sweep = %+v, want offline without lastSeen", got)
+	}
+	// Registry membership and persisted location survive the sweep.
+	if _, data := mustDo(t, e, "GET", locationURL(e, "d1"), nil); len(data) == 0 {
+		t.Fatalf("sweep deleted the stored location")
+	}
+}
+
+func TestExpiredDeviceCanReviveOnlineAfterSweep(t *testing.T) {
+	e, clock := newPresenceServer(t)
+	registerDevice(t, e, "d1")
+	sub := e.srv.Broker().Subscribe()
+	defer e.srv.Broker().Unsubscribe(sub)
+
+	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
+	readEvent(t, sub) // online
+
+	clock.Advance(301 * time.Second)
+	e.srv.SweepPresence()
+	readEvent(t, sub) // offline
+
+	// A heartbeat after expiry creates a fresh ephemeral entry and emits one
+	// online transition again.
+	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
+	if ev := readEvent(t, sub); ev.Type != "presence.updated" || ev.DeviceID != "d1" {
+		t.Fatalf("expected revived online presence.updated, got %+v", ev)
+	}
+	if got := getDevices(t, e)["d1"].Presence; got != "online" {
+		t.Fatalf("presence after revival = %q, want online", got)
+	}
+}
+
+func TestExpiredEntryRevivesOnlineBeforeSweep(t *testing.T) {
+	e, clock := newPresenceServer(t)
+	registerDevice(t, e, "d1")
+	sub := e.srv.Broker().Subscribe()
+	defer e.srv.Broker().Unsubscribe(sub)
+
+	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
+	readEvent(t, sub) // online
+
+	clock.Advance(301 * time.Second)
+	// Touch wins before the sweep: the expired entry is logically offline, so
+	// the revived heartbeat is an online transition and emits online; the later
+	// sweep must not emit a stale offline event.
+	mustDo(t, e, "PUT", presenceURL(e, "d1"), nil)
+	if ev := readEvent(t, sub); ev.Type != "presence.updated" || ev.DeviceID != "d1" {
+		t.Fatalf("expected online transition after expiry, got %+v", ev)
+	}
+	e.srv.SweepPresence()
+	assertNoBrokerEvent(t, sub)
+	if got := getDevices(t, e)["d1"].Presence; got != "online" {
+		t.Fatalf("presence after pre-sweep revival = %q, want online", got)
 	}
 }

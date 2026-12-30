@@ -65,24 +65,31 @@ away, or closed silently.
 
 ## 2. Current release baseline
 
-- **Current release:** `v0.3.0` (`versionCode 8`, `versionName 0.3.0`; UAT
-  `0.3.0-uat`), published 2026-12-29.
-- **Release commit:** `039ff12bfc5873949ddea2636660f5b9261822c4`
+- **Latest published release:** `v0.3.0` (`versionCode 8`, `versionName 0.3.0`;
+  UAT `0.3.0-uat`), published 2026-12-29.
+- **Tagged source release (APK not published):** `v0.3.1` (`versionCode 9`,
+  `versionName 0.3.1`; UAT `0.3.1-uat`). Annotated tag `v0.3.1` targets the
+  release commit on `main`; **no GitHub Release, signed APK, deployment, or
+  installation exists yet**. It includes KB-01, TD-01, OBS-07, the SSE
+  cancellation fix, and HP-03.
+- **Release commit (`v0.3.0`):** `039ff12bfc5873949ddea2636660f5b9261822c4`
   (`chore: release Hearthlane 0.3.0`). Annotated tag `v0.3.0` points to this
   commit.
-- **GitHub Release:** `Hearthlane 0.3.0` published with the signed PROD APK
-  `Hearthlane-0.3.0.apk` (SHA-256
+- **GitHub Release (`v0.3.0`):** `Hearthlane 0.3.0` published with the signed
+  PROD APK `Hearthlane-0.3.0.apk` (SHA-256
   `060c4625d5e765b068d8255d7a6bac831b40360e490e1612fd56475db58e5e9f`), plus
   `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SOURCE.md`, and `SHA256SUMS.txt`.
   Release publication did not deploy the Relay or install the Android app;
-  Relay deployment and Android app updates remain owner-operated.
+  Relay deployment and Android app updates remain owner-operated. `v0.3.1` has
+  tagged source only; no GitHub Release or APK has been published.
 - **Relay prerequisite:** Relay 0.3.0 (300 s presence TTL, from the same release
   commit) must be deployed before installing Android 0.3.0. The deployed PROD
   Relay is still the `v0.2.0` build with the 90 s TTL; its update remains
   owner-operated and pending.
-- **Repository history:** `v0.3.0` builds on `f4b9c85` on `main` (`3e82f23`
-  backlog, `f4b9c85` `.gitignore`), which followed the `v0.2.0` release commit
-  `635b5e1`.
+- **Repository history:** `v0.3.1` builds on the `v0.3.0` release/docs history
+  on `main` (`6be4063` docs record); `v0.3.0` builds on `f4b9c85` on `main`
+  (`3e82f23` backlog, `f4b9c85` `.gitignore`), which followed the `v0.2.0`
+  release commit `635b5e1`.
 - **Presence optimization (released in v0.3.0):** 60 s heartbeats on
   Wi-Fi/other, 120 s on cellular, a 30/60/120/240/300 s retry backoff, and a
   300 s Relay/client offline TTL. These changes are **not** part of the
@@ -192,7 +199,9 @@ being resolved by this reconciliation. `BG` completion is per-dimension:
 `BG-02` is complete for source and physical validation on the baseline, but its
 current installation is `NOT_CONFIRMED`; the presence optimization is released
 in `v0.3.0` (`versionCode 8`) and is owner-reported rather than independently
-verified (section 15).
+verified (section 15). `KB-01`, `OBS-07`, `HP-03`, and `TD-01` are implemented
+and tested in the tagged `v0.3.1` source but remain counted open until a GitHub
+Release/APK is published and deployed.
 
 ---
 
@@ -213,10 +222,28 @@ verified (section 15).
 - **Component:** Relay / Android
 - **Origin:** `KNOWN_BUG` + `APPROVED_DECISION` (confirmed by the deploy-check
   incident, `INC-01`)
-- **Status:** Source: `NOT_IMPLEMENTED` (approved behavior; the current behavior
-  is `IMPLEMENTED` but violates the decision) · Tests: `PARTIAL` · Physical:
-  `N/A` · UAT: `DEPLOYED` (with the defect) · Prod: `DEPLOYED` (with the defect)
-  · Released: `RELEASED` · Installed: `N/A`
+- **Status:** Source: `IMPLEMENTED` (tagged `v0.3.1` source) · Tests: `YES` ·
+  Physical: `N/A` · UAT: `NOT_DEPLOYED` (fix; earlier UAT build had the
+  defect) · Prod: `NOT_DEPLOYED` (fix; released builds have the defect) ·
+  Released: `NOT_RELEASED` (no GitHub Release/APK for `v0.3.1`) · Installed:
+  `N/A`
+- **Implementation (tagged `v0.3.1` source):**
+  - Relay: `PUT /devices/{id}/presence` checks persistent registration
+    (`state.HasDevice`) before touching the tracker; unknown IDs receive `404`
+    (`{"error":"device not registered"}`) with no tracker or SSE side effects.
+  - Relay: `GET /devices` lists only persistent-registry devices; presence never
+    adds membership. Registration by first valid location and existing nickname
+    behavior (including nickname-only registration) are preserved.
+  - Android: `HttpRelayClient` classifies only a presence `404` as
+    `RelayPresenceNotRegisteredException`; `RelayPublishSession` returns `404`
+    without a publish success/failure event or lifecycle success/failure;
+    `PresenceHeartbeat` keeps the healthy cadence (resetting retry backoff)
+    without `onBeat`, `onMiss`, or `onFailure`. Other non-2xx responses remain
+    failures with backoff.
+  - Tests: focused Relay registration/404/no-side-effect/list tests and Android
+    client/session/heartbeat regression tests added.
+  - `TD-01` two-state presence and expired-entry cleanup are also included in
+    the tagged `v0.3.1` source; neither has a published APK yet.
 - **Priority proposal:** P1
 - **Complexity:** `M`
 - **Suggested milestone:** `v0.3.0`
@@ -251,10 +278,13 @@ verified (section 15).
   - Android must handle a pre-registration presence `404` without treating it as
     a network failure or causing excessive retries.
   - Tests for legitimate (registered) and synthetic (unregistered) device paths.
-- **Notes:** This is the unresolved defect behind the resolved operational
-  incident `INC-01`; `KB-01` and `TD-01` together are the open presence
-  lifecycle problem and are not duplicates. The approved decision **does not**
-  imply manual device enrollment.
+- **Notes:** This is the defect behind the resolved operational incident
+  `INC-01`. The implementation is in the tagged `v0.3.1` source but has no
+  GitHub Release/APK and is not deployed, so the bug remains open for released
+  builds. `KB-01` and `TD-01` are related presence lifecycle items and are not
+  duplicates; `TD-01` expired-entry cleanup is also included in the tagged
+  `v0.3.1` source. The approved decision **does not** imply manual device
+  enrollment.
 
 ### KB-04 — Conflicting statements about Phase 4.5E status
 
@@ -286,13 +316,49 @@ verified (section 15).
 
 ### HP-03 — Application update experience
 
-- **Description:** Detect a new Hearthlane version, notify the user, expose
-  release information, and guide the user to the update mechanism.
+- **Description:** PROD-only self-update for `org.hearthlane`: nonblocking check
+  of the latest stable public GitHub release on app opening, one update prompt
+  per session, Download and install action, and opt-in automatic updates
+  (disabled by default in Settings). Only the official
+  `Hearthlane-<version>.apk` asset for a newer stable release is accepted;
+  GitHub digest (when present), package `org.hearthlane`, strictly greater
+  versionCode, and signing identity matching the installed PROD app are
+  verified before PackageInstaller. Manual installs request user confirmation;
+  Android 12+ automatic installs request `USER_ACTION_NOT_REQUIRED` with the
+  manifest `UPDATE_PACKAGES_WITHOUT_USER_ACTION` declaration, while
+  `STATUS_PENDING_USER_ACTION` remains the system confirmation fallback. UAT
+  is isolated (no update UI/check and no installer permission/receiver).
 - **Component:** Android
-- **Origin:** `HISTORICAL_PROPOSAL`
-- **Status:** Source: `NOT_IMPLEMENTED` · others `N/A`
-- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** `v0.4.0`
-- **Evidence:** historical `apps/android/docs/PLAN.md` (Roadmap: Updates).
+- **Origin:** `HISTORICAL_PROPOSAL` (approved for `v0.3.1`, PROD only)
+- **Status:** Source: `IMPLEMENTED` (tagged `v0.3.1` source) · Tests: `YES` ·
+  Physical: `N/A` · UAT: `N/A` (isolated; no updater) · Prod: `NOT_DEPLOYED` ·
+  Released: `NOT_RELEASED` (no GitHub Release/APK for `v0.3.1`) · Installed:
+  `N/A`
+- **Priority proposal:** P3 · **Complexity:** `M` · **Milestone:** `v0.3.1`
+- **Implementation (tagged `v0.3.1` source):**
+  - `apps/android/app/src/main/java/org/hearthlane/updater/` —
+    `UpdateRelease.kt` (official stable-release/asset parser), `UpdateHttp.kt`
+    (HTTPS fetch/download + SHA-256), `ApkVerifier.kt` (package/versionCode/
+    signer identity), `UpdateInstaller.kt` (PackageInstaller session,
+    confirmation PendingIntent, status receiver/stream, permission settings),
+    and `UpdateController.kt` (nonblocking check, session prompt, automatic
+    opt-in, permission resume, session guard, cleanup).
+  - `ui/UpdateDialog.kt` and `AppRoot.kt` — session-scoped prompt/status UI
+    and lifecycle wiring; `settings/AppSettings.kt`, `SettingsController.kt`,
+    and `SettingsScreen.kt` — opt-in automatic updates, default off.
+  - PROD-only manifest (`src/prod/AndroidManifest.xml`) declares
+    `REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, and the
+    install-result receiver; UAT has none of them.
+  - First manual upgrade: builds before this flow (including published
+    `v0.3.0`) do not contain the updater; upgrade once manually from the
+    official GitHub Release asset verified against `SHA256SUMS.txt`.
+  - Included in tagged `v0.3.1` source; no GitHub Release/APK, deployment, or
+    installation yet. `HP-03` remains counted open until publication/deployment.
+- **Evidence:** `apps/android/app/src/main/java/org/hearthlane/updater/**`,
+  `apps/android/app/src/prod/AndroidManifest.xml`,
+  `apps/android/app/src/test/java/org/hearthlane/updater/UpdaterTest.kt`,
+  `apps/android/app/src/testDebug/java/org/hearthlane/ui/SettingsScreenTest.kt`;
+  historical `apps/android/docs/PLAN.md` (Roadmap: Updates).
 
 ### HP-04a — Immich integration
 
@@ -583,19 +649,48 @@ verified (section 15).
 - **Decision status:** **APPROVED** product decision (section 18) — expired
   presence entries must be cleaned up, and cleanup must not delete registered
   devices.
-- **Description:** `Presence.lastSeen`/`emittedOnline` are never deleted;
-  `Sweep()` only toggles the online flag; `DeviceIDs()` returns every ID ever
-  seen, so memory grows and stale IDs can surface in `GET /devices`.
-- **Component:** Relay
+- **Description:** Historically `Presence.lastSeen`/`emittedOnline` were never
+  deleted; `Sweep()` only toggled the online flag and `DeviceIDs()` returned
+  every ID ever seen. TD-01 now implements two-state presence with expiry
+  cleanup: `Sweep()` deletes expired ephemeral entries after announcing one
+  offline transition, while the persistent registry and stored locations are
+  untouched.
+- **Component:** Relay / Android
 - **Origin:** `TECHNICAL_DEBT` + `APPROVED_DECISION`
-- **Status:** Source: `NOT_IMPLEMENTED` (approved cleanup behavior; the current
-  retention behavior is `IMPLEMENTED`) · Tests: `PARTIAL` · Prod: `DEPLOYED`
-  (with the defect) · others `N/A`
+- **Status:** Source: `IMPLEMENTED` (tagged `v0.3.1` source) · Tests: `YES` ·
+  Physical: `N/A` · UAT: `NOT_DEPLOYED` · Prod: `NOT_DEPLOYED` (released builds
+  retain the defect) · Released: `NOT_RELEASED` (no GitHub Release/APK for
+  `v0.3.1`) · Installed: `N/A`
 - **Priority proposal:** P1 · **Complexity:** `S` · **Milestone:** `v0.3.0`
 - **Dependencies:** `KB-01`
-- **Evidence:** `services/relay/internal/server/presence.go:114-133` — `Sweep`
-  only sets `emittedOnline[id]=false`; it never deletes from `lastSeen`.
-  `presence.go:137-145` — `DeviceIDs` returns every key of `lastSeen`.
+- **Implementation (tagged `v0.3.1` source):**
+  - Relay presence is two-state (`online`/`offline`): a registered device with
+    no fresh qualifying activity is offline, including immediately after a
+    restart. `Presence.Status`/`StatusAndLastSeen` return offline and no
+    last-seen when no fresh entry exists.
+  - `Sweep()` deletes expired `lastSeen` and `emittedOnline` entries, returns
+    each online→offline transition once, and never deletes registered devices or
+    locations. `Touch()` treats an expired-but-unswept entry as offline and
+    announces online again.
+  - Server `presenceMu` serializes sweep/touch transitions with their SSE
+    publication so a sweep cannot publish offline after a concurrent revival
+    already published online; location and location-freshness behavior remain
+    unchanged.
+  - Android parses legacy `"unknown"`/missing presence as `OFFLINE`; the map
+    detail shows only Online/Offline for presence, while location freshness
+    remains a separate dimension.
+  - Tests cover expiry/removal, one offline SSE event, registry/location
+    preservation, restart offline behavior, revival before/after sweep, and
+    Android legacy unknown/missing handling.
+- **Evidence:** `services/relay/internal/server/presence.go`,
+  `internal/server/server.go`, `internal/server/presence_test.go`;
+  `apps/android/core/relay/src/main/java/org/hearthlane/core/relay/
+  RelayContractJson.kt` and `LocationFreshness.kt`;
+  `apps/android/app/src/main/java/org/hearthlane/ui/locations/LocationsScreen.kt`;
+  Android regression tests.
+- **Notes:** Included in the tagged `v0.3.1` source; no GitHub Release/APK has
+  been published and it is not deployed. Preserves the 300 s TTL and all
+  persistent registry/location data.
 
 ### TD-05 — `HttpBytesDataSource` buffers whole responses
 
@@ -745,25 +840,37 @@ item yet; that is an identified gap for v0.3.0 scoping, not a completed feature.
   body `{"status":"ok"}` when healthy, and HTTP `503` when a critical unhealthy
   condition is detectable. It must not register devices, update presence, or
   generate SSE events, and must be suitable for Docker and Netdata health
-  checks. Verified **not implemented** today.
+  checks.
 - **Component:** Relay
 - **Origin:** `APPROVED_DECISION` (new requirement; recovered/health monitoring)
-- **Status:** Source: `NOT_IMPLEMENTED` · Tests: `NO` · Physical: `N/A` · UAT:
-  `NOT_DEPLOYED` · Prod: `NOT_DEPLOYED` · Released: `N/A` · Installed: `N/A`
+- **Status:** Source: `IMPLEMENTED` (tagged `v0.3.1` source) · Tests: `YES` ·
+  Physical: `N/A` · UAT: `NOT_DEPLOYED` · Prod: `NOT_DEPLOYED` · Released:
+  `NOT_RELEASED` (no GitHub Release/APK for `v0.3.1`) · Installed: `N/A`
+- **Implementation (tagged `v0.3.1` source):**
+  - `GET /health` returns `200 {"status":"ok"}` while the relay is serving; once
+    graceful shutdown begins (`Server.Close`, wired through
+    `http.Server.RegisterOnShutdown`), it returns `503 {"status":"unhealthy"}`.
+  - This is the only unhealthy condition currently reported: it reflects server
+    lifecycle state only and does not check storage/disk health, device
+    presence, registration, or network reachability.
+  - The handler is read-only: it never registers devices, updates presence, or
+    publishes SSE events. It is covered by `internal/server/health_test.go`
+    (including no side effects on device list, presence, or broker events).
+  - `services/relay/deploy/Dockerfile` and `compose.yml` are unchanged and still
+    contain no `HEALTHCHECK`/`healthcheck`; the endpoint is suitable for such
+    probes but no Compose change was made.
 - **Priority proposal:** P1 · **Complexity:** `S` · **Milestone:** `v0.3.0`
 - **Dependencies:** none (deliberately independent of `KB-01`/`TD-01`); relates
   to the Netdata work (`OBS-01`).
-- **Evidence:** `services/relay/internal/server/server.go:157-166` — `Handler`
-  registers only the device/SSE routes (`PUT /devices/{id}/location`,
-  `PUT /devices/{id}/presence`, `GET /devices`,
-  `GET /devices/{id}/location`, `PUT /devices/{id}/nickname`, `GET /events`);
-  no health route exists. `services/relay/deploy/Dockerfile` and
-  `services/relay/deploy/compose.yml` — no `HEALTHCHECK`/`healthcheck`.
-  `services/relay/main.go` — no health wiring.
+- **Evidence:** `services/relay/internal/server/server.go` — `GET /health`
+  route, `handleHealth`, and `Server.Close` shutdown flag;
+  `services/relay/internal/server/health_test.go` — read-only/200 and
+  shutdown/503 regression tests.
 - **Notes:** A health check must never become a presence/registration side
   channel. This is a lightweight operational probe, not telemetry; it is
   consistent with the narrowed observability scope and does not imply the
-  Netdata/metrics proposals (`OBS-01`–`OBS-06`).
+  Netdata/metrics proposals (`OBS-01`–`OBS-06`). Included in tagged `v0.3.1`
+  source; no GitHub Release/APK, deployment, or installation yet.
 
 ### TD-03 — R8/ProGuard disabled
 
@@ -995,7 +1102,7 @@ Consolidated index of recovered historical proposals (details in sections 6,
 | ID | Proposal | Milestone (proposal) |
 |---|---|---|
 | HP-02 | Settings organization | v0.4.0 |
-| HP-03 | Application update experience | v0.4.0 |
+| HP-03 | Application update experience (PROD self-update) | v0.3.1 |
 | HP-04a | Immich integration | v0.5.0+ |
 | HP-04b | Nextcloud integration | v0.5.0+ |
 | HP-05a | Family location history | future |
@@ -1196,11 +1303,21 @@ proposals/open and are not part of that release unless implemented separately.
 - **Deferred out of v0.3.0:** `VA-04` (CI), `OPS-01`, `OPS-02`, and
   `OBS-01`–`OBS-06` (broad telemetry).
 
+### v0.3.1 — Android PROD self-update and two-state presence
+
+- `HP-03` — PROD-only update check/prompt/Download and install/opt-in automatic
+  updates; UAT isolated. Included in tagged `v0.3.1` source; no APK/GitHub
+  Release published.
+- `TD-01` — two-state presence (registered devices offline without fresh
+  activity, including after restart), expired ephemeral entry cleanup, one SSE
+  offline transition, and Android legacy unknown/missing handling as offline.
+  Included in tagged `v0.3.1` source; no APK/GitHub Release published.
+
 ### v0.4.0 — Hardening and operations
 
 - `TD-02` (TLS), `SEC-01` (internal CA), `TD-03` (R8), `TD-06` (device
   retirement), `VA-05` (release automation), `VA-06` (reproducible builds),
-  `VA-04` (CI, when prioritized), `OPS-01`, `OPS-02`, `HP-02`, `HP-03`,
+  `VA-04` (CI, when prioritized), `OPS-01`, `OPS-02`, `HP-02`,
   `DF-03`, `OBS-04`/`OBS-05`/`OBS-06`.
 - `OBS-01`–`OBS-03` only if the owner approves a telemetry scope; broad
   telemetry is not a current priority.
@@ -1220,8 +1337,8 @@ proposals/open and are not part of that release unless implemented separately.
 
 **Status: APPROVED** for `v0.3.0`. These decisions separate three independent
 Relay responsibilities: device registration, device presence, and Relay health
-monitoring. Implementation is `NOT_IMPLEMENTED` wherever the current code does
-not satisfy them (tracked as `KB-01`, `TD-01`, `OBS-07`).
+monitoring. `KB-01`, `OBS-07`, and `TD-01` are implemented in the tagged
+`v0.3.1` source (no GitHub Release/APK published yet).
 
 ### 18.1 Device registration (independent of presence)
 
@@ -1237,7 +1354,8 @@ persistent `Device` record on the first valid publish
 Observation: `PUT /devices/{id}/nickname` (`BeginNickname`,
 `state.go:145-165`) can also create a persistent device record without a
 location; whether nickname-only creation should count as registration remains an
-open sub-question (section 19).
+open sub-question (section 19). The `KB-01` implementation preserves this
+existing behavior: a nickname-only persistent record counts as registered.
 
 ### 18.2 Device presence (never creates devices)
 
@@ -1250,14 +1368,25 @@ open sub-question (section 19).
 - Android must handle a pre-registration presence `404` without treating it as a
   network failure or causing excessive retries.
 
-**Current implementation (PENDING):**
-`PUT /devices/{id}/presence` calls `Presence.Touch` for any syntactically valid
-ID, returns `204`, and can add unknown IDs to `GET /devices`
-(`services/relay/internal/server/server.go:201-213`, `258-283`;
-`internal/server/presence.go:97-108`); `Sweep` never frees expired entries
-(`presence.go:114-133`); Android treats any non-2xx as a failure
-(`core/relay/src/main/java/org/hearthlane/core/relay/RelayClient.kt:104-115`).
-Tracked as `KB-01` and `TD-01`.
+**Current implementation (`KB-01` and `TD-01` in tagged `v0.3.1` source; no
+GitHub Release/APK yet):**
+`PUT /devices/{id}/presence` checks the persistent registry (`state.HasDevice`)
+before touching the tracker and returns `404` (`{"error":"device not
+registered"}`) for unknown IDs with no tracker or SSE side effects.
+`GET /devices` lists only persistent-registry devices, so presence never adds
+membership. Presence is two-state: a registered device with no fresh qualifying
+activity is offline, including after a restart, and `Sweep` deletes expired
+ephemeral tracker entries after emitting one offline transition without deleting
+the registry or location. Server presence transitions are serialized with their
+SSE publication so an expiry cannot overwrite a concurrent online revival.
+Android's `HttpRelayClient` classifies only a presence `404` as pre-registration
+(`RelayPresenceNotRegisteredException`); `RelayPublishSession` returns `404`
+without success/failure events or lifecycle counters, and `PresenceHeartbeat`
+keeps the healthy cadence (resetting retry backoff) without `onBeat`, `onMiss`,
+or `onFailure`. Legacy `"unknown"`/missing presence is handled as offline, and
+the UI shows only Online/Offline for presence while location freshness stays
+separate. Other non-2xx responses remain failures with backoff. The fixes are not
+yet committed, released, or deployed.
 
 ### 18.3 Relay health monitoring (independent of presence)
 
@@ -1268,9 +1397,17 @@ Tracked as `KB-01` and `TD-01`.
   events.
 - Suitable for Docker and Netdata.
 
-**Current implementation (PENDING):** no route and no Docker `HEALTHCHECK`
-(`services/relay/internal/server/server.go:157-166`;
-`services/relay/deploy/Dockerfile`; `services/relay/deploy/compose.yml`).
+**Current implementation (`OBS-07` in tagged `v0.3.1` source; no GitHub
+Release/APK yet):**
+`GET /health` is a read-only route. It returns `200 {"status":"ok"}` while the
+relay is serving and `503 {"status":"unhealthy"}` once graceful shutdown has
+begun (`Server.Close`, called from `http.Server.RegisterOnShutdown`). Shutdown
+is the only unhealthy condition currently detectable; the probe reflects server
+lifecycle state only and does not check storage/disk health, device presence,
+registration, or network reachability. It never registers devices, updates
+presence, or publishes SSE events. No Docker `HEALTHCHECK` or Compose
+`healthcheck` was added (those files are unchanged). Included in tagged
+`v0.3.1` source; no GitHub Release/APK, deployment, or installation yet.
 Tracked as `OBS-07`.
 
 ---
@@ -1300,6 +1437,7 @@ explicit concept (automatic registration is preserved; no manual enrollment).
 
 ### Verified reconciliation sources
 
+- Tagged source release `v0.3.1` on `main` (no GitHub Release/APK published).
 - GitHub Release `v0.3.0` metadata and assets.
 - `dist/hearthlane-0.3.0/SOURCE.md`, `SHA256SUMS.txt`.
 - Release commit `039ff12bfc5873949ddea2636660f5b9261822c4` and annotated tag

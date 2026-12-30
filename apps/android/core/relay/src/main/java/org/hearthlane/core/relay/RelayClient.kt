@@ -19,6 +19,14 @@ open class RelayException(message: String) : IOException(message)
 class RelayOrderingRejectedException(message: String) : RelayException(message)
 
 /**
+ * Raised when a presence heartbeat is rejected with `404 Not Found` because the
+ * device is not yet registered on the relay. This is pre-registration, not a
+ * transport outage: the heartbeat must keep its normal cadence without backoff
+ * or publish success/failure events.
+ */
+class RelayPresenceNotRegisteredException(message: String) : RelayException(message)
+
+/**
  * The data operations the app performs against the relay contract.
  *
  * The client is bound to one [RelayHttpTransport] (selected by the connection
@@ -39,7 +47,9 @@ interface RelayClient {
      * Sends a lightweight device presence heartbeat (no coordinates) and
      * returns the HTTP status (200/201/204 on success). A heartbeat refreshes
      * only the relay's last-seen time; it never changes the stored location.
-     * Throws [RelayException] on any non-2xx response.
+     * Throws [RelayPresenceNotRegisteredException] when the relay returns `404`
+     * for an unregistered device, or [RelayException] on any other non-2xx
+     * response.
      */
     suspend fun publishPresence(deviceId: String): Int
 
@@ -108,6 +118,11 @@ class HttpRelayClient(
             contentType = JSON_CONTENT_TYPE,
             body = EMPTY_JSON_OBJECT,
         )
+        if (response.statusCode == 404) {
+            throw RelayPresenceNotRegisteredException(
+                "publish presence rejected: HTTP 404 (device not registered)",
+            )
+        }
         if (response.statusCode !in 200..299) {
             throw RelayException("publish presence failed: HTTP ${response.statusCode}")
         }
